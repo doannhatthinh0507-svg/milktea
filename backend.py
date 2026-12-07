@@ -32,6 +32,7 @@ BACKUP_DIR = BASE_DIR / "backups"
 
 LOGO_IMG = ASSETS_DIR / "logo.png"
 BANNER_IMG = ASSETS_DIR / "banner_brown_sugar.png"
+LOGIN_HERO_IMG = ASSETS_DIR / "login_hero.png"
 DEFAULT_IMG = ASSETS_DIR / "default_product.png"
 
 TIMEZONE = "Asia/Ho_Chi_Minh"
@@ -107,13 +108,37 @@ def ensure_assets() -> None:
     RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
-    if LOGO_IMG.exists() and BANNER_IMG.exists() and (PRODUCTS_DIR / "ts01.png").exists():
+    if LOGO_IMG.exists() and BANNER_IMG.exists() and LOGIN_HERO_IMG.exists() and (PRODUCTS_DIR / "ts01.png").exists():
         return
 
     reg_f, bold_f = _find_font_pair()
     f_h1 = ImageFont.truetype(bold_f, 32) if bold_f else ImageFont.load_default()
     f_sub = ImageFont.truetype(reg_f, 17) if reg_f else ImageFont.load_default()
     f_bold = ImageFont.truetype(bold_f, 24) if bold_f else ImageFont.load_default()
+
+    if not LOGIN_HERO_IMG.exists():
+        lh = Image.new("RGB", (620, 760), (15, 30, 54))
+        ld = ImageDraw.Draw(lh)
+        for y in range(760):
+            t = y / 760
+            r = int(15 + 32 * t)
+            g = int(30 + 24 * t)
+            bl = int(54 - 16 * t)
+            ld.line([(0, y), (620, y)], fill=(r, g, bl))
+        ld.ellipse((90, 220, 530, 660), fill=(52, 38, 28))
+        ld.ellipse((140, 270, 480, 610), fill=(78, 56, 38))
+        ld.polygon([(345, 210), (364, 210), (344, 300), (326, 300)], fill=(35, 25, 20))
+        ld.polygon([(220, 295), (400, 295), (370, 580), (250, 580)], fill=(235, 210, 178), outline=(212, 175, 106), width=4)
+        ld.polygon([(224, 299), (396, 299), (388, 365), (232, 365)], fill=(249, 242, 232))
+        for sx in [255, 292, 330, 365]:
+            ld.line([(sx, 360), (sx + 6, 540)], fill=(120, 62, 28), width=6)
+        for px, py in [(268, 554), (294, 562), (320, 555), (346, 560), (282, 536), (310, 538), (336, 535)]:
+            ld.ellipse((px - 10, py - 10, px + 10, py + 10), fill=(32, 20, 14))
+        ld.text((195, 78), "Atelier Tea", fill=(230, 201, 140), font=f_h1)
+        ld.text((225, 122), "MILK TEA & MORE", fill=(217, 185, 155), font=f_sub)
+        ld.text((178, 172), "A little luxury in every cup.", fill=(240, 234, 224), font=f_sub)
+        ld.text((255, 435), "Atelier Tea", fill=(70, 45, 30), font=f_sub)
+        lh.save(LOGIN_HERO_IMG, "PNG", optimize=True)
 
     if not LOGO_IMG.exists():
         logo = Image.new("RGBA", (240, 240), (15, 30, 54, 0))
@@ -722,4 +747,3 @@ def backup_database() -> Path:
     with get_conn() as src, sqlite3.connect(dest) as dst:
         src.backup(dst)
     return dest
-
