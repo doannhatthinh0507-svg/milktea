@@ -240,6 +240,15 @@ class StoreSetting(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, onupdate=now_vn)
 
 
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn)
+
+
 def init_db(engine=None) -> sessionmaker:
     try:
         from assets_bundle import ensure_extracted_assets
