@@ -362,6 +362,11 @@ def _style_fig(fig):
     return fig
 
 
+def _fill_demo_admin() -> None:
+    st.session_state["login_uname"] = svc.DEMO_ADMIN_USER
+    st.session_state["login_pwd"] = svc.DEMO_ADMIN_PASS
+
+
 def render_login_page(SessionFactory: sessionmaker) -> None:
     if not svc.bootstrap_admin_from_env(SessionFactory):
         _, col, _ = st.columns([1, 1.3, 1])
@@ -408,8 +413,8 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
 
         show_pw = st.toggle("Hiện mật khẩu", value=False)
         with st.form("login_form"):
-            uname = st.text_input("Tên đăng nhập", placeholder="Nhập tên đăng nhập...")
-            pwd = st.text_input("Mật khẩu", type="default" if show_pw else "password", placeholder="Nhập mật khẩu...")
+            uname = st.text_input("Tên đăng nhập", key="login_uname", placeholder="Nhập tên đăng nhập...")
+            pwd = st.text_input("Mật khẩu", key="login_pwd", type="default" if show_pw else "password", placeholder="Nhập mật khẩu...")
             c_rem, c_fg = st.columns(2)
             remember_me = c_rem.checkbox("Ghi nhớ đăng nhập", value=True)
             c_fg.markdown("<div style='text-align:right;font-size:12px;color:#B38A50;padding-top:6px;white-space:nowrap'>Quên mật khẩu? Liên hệ Admin</div>", unsafe_allow_html=True)
@@ -430,7 +435,18 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
                 except Exception as exc:
                     st.error(str(exc))
 
-        st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:16px 0'>", unsafe_allow_html=True)
+        if svc.has_demo_admin_ready(SessionFactory):
+            d1, d2 = st.columns([2.25, 1.2], vertical_alignment="center")
+            d1.markdown(
+                f"<div style='background:#FAF9F6;border:1px solid #E8CB91;border-radius:10px;padding:7px 12px;font-size:12.5px;color:#142B46;line-height:1.4'>"
+                f"<div style='color:#B38A50;font-weight:700;white-space:nowrap'>Tài khoản Admin Demo có sẵn</div>"
+                f"<div style='white-space:nowrap'>Tài khoản: <code>{svc.DEMO_ADMIN_USER}</code> &nbsp;·&nbsp; Mật khẩu: <code>{svc.DEMO_ADMIN_PASS}</code></div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            d2.button("Điền nhanh Demo", key="fill_demo_admin_btn", type="secondary", on_click=_fill_demo_admin, **FULL)
+
+        st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:14px 0'>", unsafe_allow_html=True)
         f1, f2, f3 = st.columns(3)
         f1.markdown("<div style='text-align:center'><strong style='font-size:13px;white-space:nowrap'>Bán hàng nhanh</strong><br><span style='font-size:11px;color:#81796D;white-space:nowrap'>Tính bill, in mã vạch</span></div>", unsafe_allow_html=True)
         f2.markdown("<div style='text-align:center'><strong style='font-size:13px;white-space:nowrap'>Trừ kho tự động</strong><br><span style='font-size:11px;color:#81796D;white-space:nowrap'>Theo dõi từng ly bán</span></div>", unsafe_allow_html=True)
