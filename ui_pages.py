@@ -616,22 +616,22 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
                 qr_uri = svc.image_data_uri(store_cfg["bank_qr_image_url"], "QR")
             else:
                 qr_payload = svc.build_vietqr_payload(
-                    store_cfg.get("bank_bin", "970422"),
-                    store_cfg.get("account_number", "0901234567"),
+                    store_cfg.get("bank_bin", "970436"),
+                    store_cfg.get("account_number", "1058815854"),
                     tot["total"],
                     "ATELIER TEA",
                 )
-                qr_uri = svc.generate_qr_data_uri(qr_payload, size=150)
+                qr_uri = svc.generate_qr_data_uri(qr_payload, size=168)
 
             st.markdown(
                 f"<div style='background:#FAF9F6;border:1px solid #E8CB91;border-radius:12px;padding:10px;margin:8px 0;text-align:center'>"
-                f"<div style='font-size:12px;font-weight:700;color:#142B46;margin-bottom:6px'>QUÉT MÃ QR CHUYỂN KHOẢN</div>"
-                f"<img src='{qr_uri}' style='width:140px;height:140px;object-fit:contain;border-radius:8px;background:#FFF;padding:4px;border:1px solid #E7E1D7;display:block;margin:0 auto 6px auto'/>"
-                f"<div style='font-size:12px;line-height:1.45;color:#142B46'>"
-                f"<strong>{store_cfg.get('bank_name', '')}</strong><br>"
+                f"<div style='font-size:12px;font-weight:700;color:#142B46;margin-bottom:6px'>QUÉT MÃ VIETQR THANH TOÁN</div>"
+                f"<img src='{qr_uri}' style='width:160px;height:160px;object-fit:contain;border-radius:8px;background:#FFF;padding:4px;border:1px solid #E7E1D7;display:block;margin:0 auto 6px auto'/>"
+                f"<div style='font-size:12px;line-height:1.5;color:#142B46'>"
+                f"<strong>{store_cfg.get('bank_name', '')}</strong> · Napas 247<br>"
                 f"STK: <strong style='color:#B38A50'>{store_cfg.get('account_number', '')}</strong><br>"
-                f"Chủ TK: {store_cfg.get('account_holder', '')}<br>"
-                f"Số tiền: <strong>{svc.money(tot['total'])}</strong>"
+                f"Chủ TK: <strong>{store_cfg.get('account_holder', '')}</strong><br>"
+                f"Số tiền (tự điền trên QR): <strong style='color:#2D9468'>{svc.money(tot['total'])}</strong>"
                 f"</div></div>",
                 unsafe_allow_html=True,
             )
