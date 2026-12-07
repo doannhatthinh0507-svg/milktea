@@ -1,1 +1,1 @@
-packages.txt
+fonts-dejavu-core
