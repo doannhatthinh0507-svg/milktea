@@ -562,11 +562,66 @@ def _customize_dialog(product: dict, toppings: list[dict]) -> None:
         st.rerun()
 
 
+def _dismiss_receipt_modal() -> None:
+    st.session_state["show_receipt_modal"] = False
+
+
+_RECEIPT_DIALOG_KW: dict = {"width": "large"}
+if "on_dismiss" in inspect.signature(st.dialog).parameters:
+    _RECEIPT_DIALOG_KW["on_dismiss"] = _dismiss_receipt_modal
+
+
+@st.dialog("Hóa đơn thanh toán", **_RECEIPT_DIALOG_KW)
+def _receipt_modal(lr: dict) -> None:
+    c_left, c_right = st.columns([1.05, 1.0], gap="large")
+    with c_left:
+        cash_extra = ""
+        if lr.get("payment_method") == "Tiền mặt":
+            cash_extra = (
+                f"<div style='display:flex;justify-content:space-between;font-size:13px;margin-top:4px'>"
+                f"<span>Khách đưa</span><strong>{svc.money(lr.get('tendered', lr.get('total', 0)))}</strong></div>"
+                f"<div style='display:flex;justify-content:space-between;font-size:13px;margin-top:2px'>"
+                f"<span>Tiền thừa trả khách</span><strong style='color:#2D9468'>{svc.money(lr.get('change', 0))}</strong></div>"
+            )
+        st.markdown(
+            f"<div style='background:#EFFAF4;border:1px solid #A7DFC5;border-radius:12px;padding:12px 14px;margin-bottom:10px'>"
+            f"<div style='font-size:12px;font-weight:700;color:#2D9468;letter-spacing:0.5px'>THANH TOÁN THÀNH CÔNG</div>"
+            f"<div style='font-family:Playfair Display,Georgia,serif;font-size:20px;font-weight:700;color:#142B46;margin-top:2px'>{lr['code']}</div>"
+            f"<div style='display:flex;justify-content:space-between;align-items:baseline;margin-top:8px;padding-top:8px;border-top:1px dashed #BFE5D2'>"
+            f"<span style='font-size:13px'>Tổng thanh toán ({lr.get('payment_method', '')})</span>"
+            f"<strong style='font-size:19px;color:#B38A50'>{svc.money(lr.get('total', 0))}</strong></div>"
+            f"{cash_extra}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        deds = lr.get("deductions") or []
+        if deds:
+            chips = "".join(
+                f"<span class='deduct-chip'>{d['ingredient_name']}: <strong>-{d['deducted']:g}{d['unit']}</strong> · còn <span class='rem'>{d['remaining']:g}{d['unit']}</span></span>"
+                for d in deds
+            )
+            st.markdown(
+                f"<div class='deduct-box'><div style='font-size:12px;font-weight:700;color:#142B46'>Nguyên liệu đã tự động trừ khỏi kho</div>"
+                f"<div class='deduct-chips'>{chips}</div></div>",
+                unsafe_allow_html=True,
+            )
+
+        st.download_button("Tải hóa đơn PDF (Mã vạch)", lr["bytes"], lr["name"], "application/pdf", type="secondary", **FULL)
+        if st.button("Đóng & Lên đơn mới", key="modal_close_receipt_btn", type="primary", **FULL):
+            st.session_state["show_receipt_modal"] = False
+            st.rerun()
+
+    with c_right:
+        components.html(lr["html"], height=560, scrolling=True)
+
+
 def _set_pos_tendered(val: str) -> None:
     st.session_state["pos_tendered_str"] = val
 
 
 def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
+    dialog_opened = False
     if st.session_state.pop("_reset_pos_inputs", False):
         st.session_state["pos_cust_name"] = "Khách lẻ"
         st.session_state["pos_disc_input"] = "0"
@@ -721,6 +776,8 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
                             disabled=(not prod["is_active"]) or prod["out_of_stock"],
                             **FULL,
                         ):
+                            st.session_state["show_receipt_modal"] = False
+                            dialog_opened = True
                             _customize_dialog(prod, top_dicts)
                         is_fav = prod["id"] in favs
                         if b_fav.button("♥" if is_fav else "♡", key=f"fav_pos_{prod['id']}", type="secondary", **FULL):
@@ -915,11 +972,16 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
                 print_html = svc.build_printable_receipt_html(order, store_cfg, amount_tendered=tendered)
                 st.session_state["last_receipt"] = {
                     "code": order.order_code,
+                    "total": order.total,
+                    "payment_method": order.payment_method,
+                    "tendered": tendered,
+                    "change": max(0, tendered - order.total),
                     "bytes": pdf_path.read_bytes(),
                     "name": pdf_path.name,
                     "html": print_html,
                     "deductions": deductions,
                 }
+                st.session_state["show_receipt_modal"] = True
                 st.session_state["cart"] = []
                 st.session_state["pos_idem"] = secrets.token_hex(12)
                 st.session_state["_reset_pos_inputs"] = True
@@ -929,27 +991,18 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
 
         if "last_receipt" in st.session_state:
             lr = st.session_state["last_receipt"]
-            c_ok1, c_ok2 = st.columns([3.0, 1.2], vertical_alignment="center")
-            c_ok1.success(f"Đã thanh toán {lr['code']}")
+            st.success(f"Đã thanh toán {lr['code']} · {svc.money(lr.get('total', 0))}")
+            c_ok1, c_ok2 = st.columns([1.5, 1.0], gap="small")
+            if c_ok1.button("Xem & In hóa đơn", key="reopen_receipt_btn", type="primary", **FULL):
+                st.session_state["show_receipt_modal"] = True
+                st.rerun()
             if c_ok2.button("Đơn mới", key="close_receipt_btn", type="secondary", **FULL):
                 st.session_state.pop("last_receipt", None)
+                st.session_state["show_receipt_modal"] = False
                 st.rerun()
 
-            deds = lr.get("deductions") or []
-            if deds:
-                chips = "".join(
-                    f"<span class='deduct-chip'>{d['ingredient_name']}: <strong>-{d['deducted']:g}{d['unit']}</strong> · còn <span class='rem'>{d['remaining']:g}{d['unit']}</span></span>"
-                    for d in deds
-                )
-                st.markdown(
-                    f"<div class='deduct-box'><div style='font-size:12px;font-weight:700;color:#142B46'>Nguyên liệu đã tự động trừ khỏi kho</div>"
-                    f"<div class='deduct-chips'>{chips}</div></div>",
-                    unsafe_allow_html=True,
-                )
-
-            st.download_button("Tải hóa đơn PDF (Mã vạch)", lr["bytes"], lr["name"], "application/pdf", **FULL)
-            with st.expander("In hóa đơn & Mã vạch (Barcode)", expanded=True):
-                components.html(lr["html"], height=520, scrolling=True)
+    if not dialog_opened and st.session_state.get("show_receipt_modal") and "last_receipt" in st.session_state:
+        _receipt_modal(st.session_state["last_receipt"])
 
 
 def render_orders_page(SessionFactory: sessionmaker, user: dict) -> None:
