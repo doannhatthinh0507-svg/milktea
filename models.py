@@ -233,6 +233,13 @@ class AuditLog(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, index=True)
 
 
+class StoreSetting(Base):
+    __tablename__ = "store_settings"
+    key = Column(String(60), primary_key=True)
+    value = Column(Text, nullable=False, default="")
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, onupdate=now_vn)
+
+
 def init_db(engine=None) -> sessionmaker:
     try:
         from assets_bundle import ensure_extracted_assets
@@ -318,5 +325,19 @@ def seed_initial_data(SessionFactory: sessionmaker) -> None:
                 ("Ống hút", "cái", 500.0, 100.0),
             ]
             db.add_all([Inventory(ingredient_name=n, unit=u, quantity=q, minimum_quantity=m) for n, u, q, m in ing])
+
+        defaults = {
+            "store_name": "Atelier Tea – Milk Tea & More",
+            "store_address": "123 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh",
+            "store_phone": "0901 234 567",
+            "bank_name": "MB Bank (Ngân hàng Quân Đội)",
+            "bank_bin": "970422",
+            "account_number": "0901234567",
+            "account_holder": "ATELIER TEA MILK TEA & MORE",
+            "bank_qr_image_url": "",
+        }
+        for k, v in defaults.items():
+            if db.get(StoreSetting, k) is None:
+                db.add(StoreSetting(key=k, value=v))
 
         db.commit()
