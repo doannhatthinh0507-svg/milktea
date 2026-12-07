@@ -1,14 +1,20 @@
 """Backend cho Atelier Tea POS: SQLite, Argon2, RBAC, Tinh tien, Hoa don PDF & Bao cao Excel."""
 from datetime import datetime
 from io import BytesIO
+import hashlib
+import hmac
 import os
 from pathlib import Path
 import secrets
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerifyMismatchError
+try:
+    from argon2 import PasswordHasher
+    from argon2.exceptions import InvalidHashError, VerifyMismatchError
+    _ph = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
+except ImportError:
+    _ph = None
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
 from reportlab.lib.units import mm
@@ -58,7 +64,6 @@ PAGE_LABELS = {
 }
 TOPBAR_PAGES = ["pos", "orders", "revenue", "products"]
 
-_ph = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
 _FONTS_READY = False
 
 
@@ -372,13 +377,26 @@ def init_db_and_seed(db_path: Path | None = None) -> None:
 def hash_password(password: str) -> str:
     if not password or len(password) < 6:
         raise ValueError("Mật khẩu phải có ít nhất 6 ký tự.")
-    return _ph.hash(password)
+    if _ph is not None:
+        return _ph.hash(password)
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000)
+    return f"pbkdf2${salt}${dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
+    if stored_hash.startswith("pbkdf2$"):
+        try:
+            _, salt, expected = stored_hash.split("$", 2)
+        except ValueError:
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000)
+        return hmac.compare_digest(dk.hex(), expected)
+    if _ph is None:
+        return False
     try:
         return _ph.verify(stored_hash, password)
-    except (VerifyMismatchError, InvalidHashError):
+    except Exception:
         return False
 
 
@@ -704,3 +722,4 @@ def backup_database() -> Path:
     with get_conn() as src, sqlite3.connect(dest) as dst:
         src.backup(dst)
     return dest
+
