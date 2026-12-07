@@ -59,7 +59,7 @@ def inject_brand_css() -> None:
             background: transparent;
         }
         .block-container {
-            padding-top: 2.5rem;
+            padding-top: 1.4rem;
             padding-bottom: 1.2rem;
             max-width: 1520px;
         }
@@ -318,7 +318,7 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
             uname = st.text_input("Tên đăng nhập", placeholder="Nhập tên đăng nhập...")
             pwd = st.text_input("Mật khẩu", type="default" if show_pw else "password", placeholder="Nhập mật khẩu...")
             c_rem, c_fg = st.columns(2)
-            c_rem.checkbox("Ghi nhớ đăng nhập", value=True)
+            remember_me = c_rem.checkbox("Ghi nhớ đăng nhập", value=True)
             c_fg.markdown("<div style='text-align:right;font-size:12px;color:#B38A50;padding-top:6px'>Quên mật khẩu? Liên hệ Admin</div>", unsafe_allow_html=True)
 
             if st.form_submit_button("Đăng nhập  →", type="primary", use_container_width=True):
@@ -327,7 +327,11 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
                     if not auth:
                         st.error("Sai tên đăng nhập, mật khẩu hoặc tài khoản đã bị khóa.")
                     else:
+                        token = svc.create_session_token(SessionFactory, auth["id"], remember_me=remember_me)
                         st.session_state["user"] = auth
+                        st.session_state["session_token"] = token
+                        st.query_params["session"] = token
+                        st.query_params["page"] = "pos"
                         st.success("Đăng nhập thành công.")
                         st.rerun()
                 except Exception as exc:
