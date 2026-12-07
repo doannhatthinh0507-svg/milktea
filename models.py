@@ -330,10 +330,10 @@ def seed_initial_data(SessionFactory: sessionmaker) -> None:
             "store_name": "Atelier Tea – Milk Tea & More",
             "store_address": "123 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh",
             "store_phone": "0901 234 567",
-            "bank_name": "MB Bank (Ngân hàng Quân Đội)",
-            "bank_bin": "970422",
-            "account_number": "0901234567",
-            "account_holder": "ATELIER TEA MILK TEA & MORE",
+            "bank_name": "Vietcombank",
+            "bank_bin": "970436",
+            "account_number": "1058815854",
+            "account_holder": "DOAN NHAT THINH",
             "bank_qr_image_url": "",
         }
         for k, v in defaults.items():
