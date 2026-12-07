@@ -1,5 +1,7 @@
 """Business Logic Layer for Atelier Tea POS."""
+import base64
 from datetime import datetime, timedelta
+from functools import lru_cache
 import hashlib
 import hmac
 from io import BytesIO
@@ -262,13 +264,99 @@ def save_uploaded_image(filename: str, raw_bytes: bytes) -> str:
         raise ValueError("Tệp tải lên không phải hình ảnh hợp lệ.") from exc
 
 
-def resolve_image(rel_path: str | None) -> str:
+def _drink_palette(label: str) -> tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]:
+    low = (label or "").lower()
+    if "matcha" in low:
+        return (239, 246, 236), (130, 180, 108), (58, 42, 28)
+    if "dâu" in low or "dau" in low:
+        return (251, 239, 242), (236, 165, 182), (248, 248, 248)
+    if "xoài" in low or "xoai" in low or "chanh" in low:
+        return (252, 245, 228), (240, 188, 62), (72, 48, 20)
+    if "socola" in low or "cà phê" in low or "cafe" in low:
+        return (242, 238, 235), (140, 94, 68), (42, 26, 18)
+    if "đào" in low or "dao" in low or "vải" in low or "vai" in low:
+        return (252, 241, 233), (232, 148, 86), (250, 245, 240)
+    return (247, 243, 236), (217, 185, 155), (38, 24, 16)
+
+
+def _ensure_fallback_image(filename: str, label: str = "Atelier Tea") -> str:
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    safe_key = hashlib.md5((filename + label).encode("utf-8")).hexdigest()[:8]
+    out = ASSETS_DIR / f"fallback_{safe_key}.png"
+    if not out.exists():
+        from PIL import ImageDraw
+        bg, cup, pearls = _drink_palette(label)
+        img = Image.new("RGB", (480, 480), bg)
+        d = ImageDraw.Draw(img)
+        d.ellipse((70, 50, 410, 400), fill=tuple(max(0, c - 10) for c in bg))
+        d.polygon([(265, 65), (282, 65), (258, 165), (242, 165)], fill=(20, 43, 70))
+        d.polygon([(155, 155), (325, 155), (300, 365), (180, 365)], fill=cup, outline=(179, 138, 80), width=4)
+        d.polygon([(158, 158), (322, 158), (316, 205), (164, 205)], fill=(252, 248, 242))
+        d.rounded_rectangle([146, 140, 334, 160], radius=8, fill=(255, 255, 255), outline=(179, 138, 80), width=3)
+        for px, py in [(200, 340), (222, 346), (244, 339), (266, 345), (284, 338)]:
+            d.ellipse((px - 9, py - 9, px + 9, py + 9), fill=pearls)
+        img.save(out, format="PNG", optimize=True)
+    return str(out)
+
+
+def resolve_image(rel_path: str | None, label: str = "Atelier Tea") -> str:
     if rel_path:
         p = BASE_DIR / rel_path
         if p.exists() and p.is_file():
             return str(p)
     fallback = ASSETS_DIR / "default_product.png"
-    return str(fallback) if fallback.exists() else ""
+    if fallback.exists() and fallback.is_file() and not rel_path:
+        return str(fallback)
+    return _ensure_fallback_image(rel_path or "default", label)
+
+
+@lru_cache(maxsize=64)
+def _file_to_data_uri(abs_path: str) -> str:
+    ext = Path(abs_path).suffix.lower().lstrip(".") or "png"
+    if ext == "jpg":
+        ext = "jpeg"
+    b64 = base64.b64encode(Path(abs_path).read_bytes()).decode("ascii")
+    return f"data:image/{ext};base64,{b64}"
+
+
+def image_data_uri(rel_path: str | None, label: str = "Atelier Tea") -> str:
+    return _file_to_data_uri(resolve_image(rel_path, label=label))
+
+
+def hero_banner_uri() -> str:
+    for candidate in (ASSETS_DIR / "banner_brown_sugar.png", ASSETS_DIR / "banner_signature.png"):
+        if candidate.exists() and candidate.is_file():
+            return _file_to_data_uri(str(candidate))
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    out = ASSETS_DIR / "fallback_banner.png"
+    if not out.exists():
+        from PIL import ImageDraw, ImageFont
+        b = Image.new("RGB", (1120, 250), (20, 43, 70))
+        bd = ImageDraw.Draw(b)
+        bd.ellipse((620, -40, 1020, 310), fill=(48, 38, 30))
+        bd.polygon([(780, 50), (920, 50), (898, 230), (802, 230)], fill=(232, 208, 178), outline=(179, 138, 80), width=3)
+        bd.text((52, 54), "BROWN SUGAR MILK TEA", fill=(232, 203, 145), font=ImageFont.load_default(size=32))
+        bd.text((52, 115), "Huong vi kinh dien, dam da va cuon hut.", fill=(240, 234, 224), font=ImageFont.load_default(size=18))
+        b.save(out, "PNG", optimize=True)
+    return _file_to_data_uri(str(out))
+
+
+def login_hero_uri() -> str:
+    cand = ASSETS_DIR / "login_hero.png"
+    if cand.exists() and cand.is_file():
+        return _file_to_data_uri(str(cand))
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    out = ASSETS_DIR / "fallback_login_hero.png"
+    if not out.exists():
+        from PIL import ImageDraw, ImageFont
+        lh = Image.new("RGB", (620, 760), (20, 43, 70))
+        ld = ImageDraw.Draw(lh)
+        ld.ellipse((110, 260, 510, 640), fill=(52, 38, 28))
+        ld.polygon([(220, 295), (400, 295), (370, 580), (250, 580)], fill=(235, 210, 178), outline=(179, 138, 80), width=4)
+        ld.text((195, 86), "Atelier Tea", fill=(232, 203, 145), font=ImageFont.load_default(size=36))
+        ld.text((178, 145), "A little luxury in every cup.", fill=(240, 234, 224), font=ImageFont.load_default(size=20))
+        lh.save(out, "PNG", optimize=True)
+    return _file_to_data_uri(str(out))
 
 
 def calc_bill_totals(line_totals: list[int], discount: int = 0, delivery_fee: int = 0, amount_tendered: int = 0, payment_method: str = "Tiền mặt") -> dict:
