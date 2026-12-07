@@ -362,9 +362,9 @@ def _style_fig(fig):
     return fig
 
 
-def _fill_demo_admin() -> None:
-    st.session_state["login_uname"] = svc.DEMO_ADMIN_USER
-    st.session_state["login_pwd"] = svc.DEMO_ADMIN_PASS
+def _fill_demo_admin(u: str, p: str) -> None:
+    st.session_state["login_uname"] = u
+    st.session_state["login_pwd"] = p
 
 
 def render_login_page(SessionFactory: sessionmaker) -> None:
@@ -435,16 +435,18 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
                 except Exception as exc:
                     st.error(str(exc))
 
-        if svc.has_demo_admin_ready(SessionFactory):
+        demo_creds = svc.get_demo_admin_credentials(SessionFactory)
+        if demo_creds:
+            du, dp = demo_creds
             d1, d2 = st.columns([2.25, 1.2], vertical_alignment="center")
             d1.markdown(
                 f"<div style='background:#FAF9F6;border:1px solid #E8CB91;border-radius:10px;padding:7px 12px;font-size:12.5px;color:#142B46;line-height:1.4'>"
                 f"<div style='color:#B38A50;font-weight:700;white-space:nowrap'>Tài khoản Admin Demo có sẵn</div>"
-                f"<div style='white-space:nowrap'>Tài khoản: <code>{svc.DEMO_ADMIN_USER}</code> &nbsp;·&nbsp; Mật khẩu: <code>{svc.DEMO_ADMIN_PASS}</code></div>"
+                f"<div style='white-space:nowrap'>Tài khoản: <code>{du}</code> &nbsp;·&nbsp; Mật khẩu: <code>{dp}</code></div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
-            d2.button("Điền nhanh Demo", key="fill_demo_admin_btn", type="secondary", on_click=_fill_demo_admin, **FULL)
+            d2.button("Điền nhanh Demo", key="fill_demo_admin_btn", type="secondary", on_click=_fill_demo_admin, args=(du, dp), **FULL)
 
         st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:14px 0'>", unsafe_allow_html=True)
         f1, f2, f3 = st.columns(3)
