@@ -347,23 +347,71 @@ def main() -> None:
                     u, fn = st.text_input("Tên đăng nhập Admin"), st.text_input("Họ tên", value="Quản trị viên")
                     p1, p2 = st.text_input("Mật khẩu (>=6 ký tự)", type="password"), st.text_input("Nhập lại mật khẩu", type="password")
                     if st.form_submit_button("Tạo Admin", type="primary", use_container_width=True):
-                        if p1 != p2: st.error("Mật khẩu không khớp.")
+                        if p1 != p2:
+                            st.error("Mật khẩu không khớp.")
                         else:
                             try:
-                                bk.create_user_account(u, p1, fn, "admin", True); st.rerun()
+                                bk.create_user_account(u, p1, fn, "admin", True)
+                                st.rerun()
                             except Exception as exc:
                                 st.error(str(exc))
             return
-        _, col, _ = st.columns([1, 1.2, 1])
-        with col:
-            if bk.LOGO_IMG.exists(): st.image(str(bk.LOGO_IMG), width=80)
-            st.title("Atelier Tea")
+
+        st.session_state.setdefault("login_role_tab", "admin")
+        col_hero, col_form = st.columns([1.05, 1.25], gap="large")
+        with col_hero:
+            if bk.LOGIN_HERO_IMG.exists():
+                st.image(str(bk.LOGIN_HERO_IMG), width="stretch")
+
+        with col_form:
+            st.markdown(
+                "<div style='text-align:center;margin-top:12px;margin-bottom:18px'>"
+                "<div style='font-family:Georgia,serif;font-size:32px;font-weight:700;color:#0F1E36'>Đăng nhập hệ thống</div>"
+                "<div style='font-size:13px;color:#64748B;margin-top:4px'>Vui lòng chọn tài khoản và nhập thông tin để tiếp tục</div>"
+                "</div>",
+                unsafe_allow_html=True,
+            )
+
+            rc1, rc2 = st.columns(2, gap="small")
+            is_admin_tab = st.session_state["login_role_tab"] == "admin"
+            if rc1.button(
+                "Admin\nQuản lý toàn hệ thống",
+                key="role_tab_admin",
+                type="primary" if is_admin_tab else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["login_role_tab"] = "admin"
+                st.rerun()
+            if rc2.button(
+                "Nhân viên\nBán hàng và tạo hóa đơn",
+                key="role_tab_staff",
+                type="primary" if not is_admin_tab else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["login_role_tab"] = "staff"
+                st.rerun()
+
             with st.form("login"):
-                u, p = st.text_input("Tên đăng nhập"), st.text_input("Mật khẩu", type="password")
-                if st.form_submit_button("Đăng nhập", type="primary", use_container_width=True):
+                u = st.text_input("Tên đăng nhập", placeholder="Nhập tên đăng nhập...")
+                p = st.text_input("Mật khẩu", type="password", placeholder="Nhập mật khẩu...")
+                f_c1, f_c2 = st.columns(2)
+                f_c1.checkbox("Ghi nhớ đăng nhập", value=True)
+                f_c2.markdown("<div style='text-align:right;font-size:12px;color:#B47B2B;padding-top:6px'>Quên mật khẩu? Liên hệ Admin</div>", unsafe_allow_html=True)
+                if st.form_submit_button("Đăng nhập  →", type="primary", use_container_width=True):
                     auth = bk.authenticate(u, p)
-                    if auth: st.session_state["user"] = auth; st.rerun()
-                    else: st.error("Sai tài khoản hoặc mật khẩu.")
+                    if not auth:
+                        st.error("Sai tên đăng nhập, mật khẩu hoặc tài khoản đã bị khóa.")
+                    elif auth["role"] != st.session_state["login_role_tab"]:
+                        st.error(f"Tài khoản này thuộc vai trò {bk.ROLE_LABELS[auth['role']]}. Vui lòng chọn đúng thẻ vai trò.")
+                    else:
+                        st.session_state["user"] = auth
+                        st.rerun()
+
+            st.markdown("<hr style='margin:18px 0 12px 0;border:none;border-top:1px solid #E5E7EB'>", unsafe_allow_html=True)
+            b1, b2, b3 = st.columns(3)
+            b1.markdown("<div style='text-align:center'><strong style='font-size:13px;color:#0F1E36'>Bán hàng nhanh</strong><br><span style='font-size:11px;color:#64748B'>Tính bill, in hóa đơn</span></div>", unsafe_allow_html=True)
+            b2.markdown("<div style='text-align:center'><strong style='font-size:13px;color:#0F1E36'>Quản lý doanh thu</strong><br><span style='font-size:11px;color:#64748B'>Thống kê, báo cáo</span></div>", unsafe_allow_html=True)
+            b3.markdown("<div style='text-align:center'><strong style='font-size:13px;color:#0F1E36'>Quản lý sản phẩm</strong><br><span style='font-size:11px;color:#64748B'>Menu, giá, tồn kho</span></div>", unsafe_allow_html=True)
         return
 
     pages = bk.allowed_pages(user["role"])
