@@ -60,14 +60,26 @@ def inject_brand_css() -> None:
             background-color: #FAF9F6;
             color: #142B46;
         }
-        header[data-testid="stHeader"] {
-            background: transparent;
+        header[data-testid="stHeader"],
+        div[data-testid="stToolbar"],
+        div.stAppToolbar {
+            background: transparent !important;
+            pointer-events: none !important;
         }
-        .stAppDeployButton, div[data-testid="stToolbar"] > div:first-child {
+        header[data-testid="stHeader"] button,
+        div[data-testid="stToolbar"] button,
+        [data-testid="stExpandSidebarButton"],
+        [data-testid="stExpandSidebarButton"] button,
+        [data-testid="stMainMenu"],
+        [data-testid="stMainMenu"] button {
+            pointer-events: auto !important;
+        }
+        .stAppDeployButton,
+        [data-testid="stAppDeployButton"] {
             display: none !important;
         }
         .block-container {
-            padding: 0.95rem 1.35rem 1.2rem 1.35rem !important;
+            padding: 1.15rem 1.35rem 1.2rem 3.5rem !important;
             max-width: 100% !important;
         }
         h1, h2, h3, .brand-serif {
@@ -80,12 +92,14 @@ def inject_brand_css() -> None:
             background: linear-gradient(180deg, #142B46 0%, #0D1C30 100%);
             border-right: 1px solid #203B57;
         }
-        section[data-testid="stSidebar"][aria-expanded="true"] {
-            width: 204px !important;
-            min-width: 204px !important;
-            max-width: 204px !important;
+        section[data-testid="stSidebar"][aria-expanded="true"],
+        section[data-testid="stSidebar"][data-collapsed="false"] {
+            width: 210px !important;
+            min-width: 210px !important;
+            max-width: 210px !important;
         }
-        section[data-testid="stSidebar"][aria-expanded="false"] {
+        section[data-testid="stSidebar"][aria-expanded="false"],
+        section[data-testid="stSidebar"][data-collapsed="true"] {
             width: 0 !important;
             min-width: 0 !important;
         }
@@ -95,12 +109,26 @@ def inject_brand_css() -> None:
         section[data-testid="stSidebar"] * {
             color: #F3F0E9;
         }
+        div[data-testid="stSidebarCollapseButton"] {
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
         div[data-testid="stSidebarCollapseButton"] button,
-        div[data-testid="collapsedControl"] button {
+        div[data-testid="collapsedControl"] button,
+        button[data-testid="stExpandSidebarButton"],
+        [data-testid="stExpandSidebarButton"] button {
             background-color: #142B46 !important;
             color: #E8CB91 !important;
             border: 1px solid #B38A50 !important;
             border-radius: 8px !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+        button[data-testid="stExpandSidebarButton"] *,
+        [data-testid="stExpandSidebarButton"] svg,
+        div[data-testid="stSidebarCollapseButton"] button svg {
+            color: #E8CB91 !important;
+            fill: #E8CB91 !important;
         }
         section[data-testid="stSidebar"] .stButton > button {
             background-color: transparent !important;
