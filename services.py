@@ -578,10 +578,10 @@ def get_store_settings(SessionFactory: sessionmaker) -> dict[str, str]:
         "store_name": STORE_NAME,
         "store_address": STORE_ADDRESS,
         "store_phone": STORE_PHONE,
-        "bank_name": "MB Bank (Ngân hàng Quân Đội)",
-        "bank_bin": "970422",
-        "account_number": "0901234567",
-        "account_holder": "ATELIER TEA MILK TEA & MORE",
+        "bank_name": "Vietcombank",
+        "bank_bin": "970436",
+        "account_number": "1058815854",
+        "account_holder": "DOAN NHAT THINH",
         "bank_qr_image_url": "",
     }
     with SessionFactory() as db:
@@ -618,9 +618,9 @@ def _emv_tlv(tag: str, val: str) -> str:
 
 
 def build_vietqr_payload(bank_bin: str, account_number: str, amount: int, description: str = "ATELIER TEA") -> str:
-    bin_clean = "".join(ch for ch in (bank_bin or "970422") if ch.isdigit()) or "970422"
-    acct_clean = "".join(ch for ch in (account_number or "0901234567") if ch.isalnum()) or "0901234567"
-    desc_clean = "".join(ch for ch in description.upper() if ch.isalnum() or ch == " ")[:25].strip() or "ATELIER TEA"
+    bin_clean = "".join(ch for ch in (bank_bin or "970436") if ch.isdigit()) or "970436"
+    acct_clean = "".join(ch for ch in (account_number or "1058815854") if ch.isalnum()) or "1058815854"
+    desc_clean = "".join(ch for ch in (description or "").upper() if ch.isalnum() or ch == " ")[:25].strip()
 
     bank_info = _emv_tlv("00", bin_clean) + _emv_tlv("01", acct_clean)
     merchant_acct = _emv_tlv("00", "A000000727") + _emv_tlv("01", bank_info) + _emv_tlv("02", "QRIBFTTA")
@@ -632,13 +632,29 @@ def build_vietqr_payload(bank_bin: str, account_number: str, amount: int, descri
     )
     if amount > 0:
         payload += _emv_tlv("54", str(int(amount)))
-    payload += _emv_tlv("58", "VN") + _emv_tlv("62", _emv_tlv("08", desc_clean)) + "6304"
+    payload += _emv_tlv("58", "VN")
+    if desc_clean:
+        payload += _emv_tlv("62", _emv_tlv("08", desc_clean))
+    payload += "6304"
     return payload + _crc16_ccitt(payload)
 
 
 def generate_qr_data_uri(payload: str, size: int = 160) -> str:
-    drawing = createBarcodeDrawing("QR", value=payload or "ATELIER-TEA", width=size, height=size)
-    svg_bytes = renderSVG.drawToString(drawing).encode("utf-8")
+    from reportlab.graphics.barcode import qr
+    from reportlab.graphics.shapes import Drawing, Group, Rect
+    from reportlab.lib import colors
+
+    qw = qr.QrCodeWidget(payload or "ATELIER-TEA", barLevel="M")
+    minx, miny, maxx, maxy = qw.getBounds()
+    w, h = max(1, maxx - minx), max(1, maxy - miny)
+    pad = 10
+    scale = (size - 2 * pad) / max(w, h)
+    d = Drawing(size, size)
+    d.add(Rect(0, 0, size, size, fillColor=colors.white, strokeColor=None))
+    g = Group(qw)
+    g.transform = (scale, 0, 0, scale, pad - minx * scale, pad - miny * scale)
+    d.add(g)
+    svg_bytes = renderSVG.drawToString(d).encode("utf-8")
     return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
 
 
@@ -675,9 +691,10 @@ def generate_receipt_pdf(
         "store_name": STORE_NAME,
         "store_address": STORE_ADDRESS,
         "store_phone": STORE_PHONE,
-        "bank_name": "MB Bank",
-        "account_number": "0901234567",
-        "account_holder": "ATELIER TEA",
+        "bank_name": "Vietcombank",
+        "bank_bin": "970436",
+        "account_number": "1058815854",
+        "account_holder": "DOAN NHAT THINH",
     }
 
     target = out_dir or RECEIPTS_DIR
@@ -786,8 +803,8 @@ def build_printable_receipt_html(
 
     bank_html = ""
     if order.payment_method == "Chuyển khoản":
-        qr_payload = build_vietqr_payload(store_settings.get("bank_bin", "970422"), store_settings.get("account_number", ""), order.total, order.order_code)
-        qr_uri = generate_qr_data_uri(qr_payload, 110)
+        qr_payload = build_vietqr_payload(store_settings.get("bank_bin", "970436"), store_settings.get("account_number", "1058815854"), order.total, order.order_code)
+        qr_uri = generate_qr_data_uri(qr_payload, 120)
         bank_html = (
             f"<div style='text-align:center;margin:8px 0;padding:6px;background:#FAF9F6;border:1px solid #E7E1D7;border-radius:8px'>"
             f"<img src='{qr_uri}' style='width:96px;height:96px'/><div style='font-size:11px'>"
