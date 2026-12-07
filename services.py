@@ -61,6 +61,20 @@ STORE_NAME = "Atelier Tea – Milk Tea & More"
 STORE_ADDRESS = "123 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh"
 STORE_PHONE = "0901 234 567"
 
+TOPPING_INGREDIENT_MAP = [
+    ("trân châu", "Trân châu", 40.0),
+    ("thạch", "Thạch", 40.0),
+    ("kem cheese", "Kem cheese", 35.0),
+    ("pudding", "Sữa đặc", 20.0),
+]
+
+
+def to_vn_dt(dt: datetime) -> datetime:
+    vn_tz = now_vn().tzinfo
+    if dt.tzinfo is not None:
+        return dt.astimezone(vn_tz)
+    return dt.replace(tzinfo=vn_tz)
+
 SUGAR_LEVELS = ["0%", "30%", "50%", "70%", "100%"]
 ICE_LEVELS = ["Không đá", "Ít đá", "Bình thường", "Nhiều đá"]
 ORDER_TYPES = ["Tại quầy", "Mang đi", "Giao hàng"]
@@ -559,7 +573,7 @@ def create_order(
             for tid, tname, tprice in it["top_snaps"]:
                 db.add(OrderItemTopping(order_item_id=oi.id, topping_id=tid, topping_name_snapshot=tname, topping_price_snapshot=tprice))
 
-            # Auto-deduct inventory ONLY when product_recipes are configured for this product
+            # Auto-deduct inventory from product recipes
             for rec in prod.recipes:
                 inv = db.get(Inventory, rec.inventory_id)
                 if inv:
@@ -576,6 +590,27 @@ def create_order(
                         )
                     )
 
+            # Auto-deduct topping ingredients when toppings are ordered
+            for _tid, tname, _tprice in it["top_snaps"]:
+                low_t = tname.lower()
+                for kw, ing_name, per_cup in TOPPING_INGREDIENT_MAP:
+                    if kw in low_t:
+                        inv = db.scalar(select(Inventory).where(Inventory.ingredient_name == ing_name))
+                        if inv:
+                            deduct = float(per_cup) * it["quantity"]
+                            inv.quantity = max(0.0, float(inv.quantity) - deduct)
+                            db.add(
+                                InventoryTransaction(
+                                    inventory_id=inv.id,
+                                    transaction_type="AUTO_SALE",
+                                    quantity=-deduct,
+                                    reference_order_id=order.id,
+                                    note=f"Topping {tname} x{it['quantity']} ({order_code})",
+                                    created_by=fresh["full_name"],
+                                )
+                            )
+                        break
+
         db.add(
             AuditLog(
                 user_id=fresh["id"],
@@ -589,6 +624,33 @@ def create_order(
         return db.scalar(
             select(Order).options(selectinload(Order.items).selectinload(OrderItem.toppings)).where(Order.id == order.id)
         )
+
+
+def get_order_inventory_deductions(SessionFactory: sessionmaker, order_id: int) -> list[dict]:
+    with SessionFactory() as db:
+        txs = db.scalars(
+            select(InventoryTransaction)
+            .where(InventoryTransaction.reference_order_id == order_id, InventoryTransaction.transaction_type == "AUTO_SALE")
+            .order_by(InventoryTransaction.id)
+        ).all()
+        if not txs:
+            return []
+        inv_map = {i.id: i for i in db.scalars(select(Inventory)).all()}
+        agg: dict[int, float] = {}
+        for tx in txs:
+            agg[tx.inventory_id] = agg.get(tx.inventory_id, 0.0) + abs(float(tx.quantity))
+        out = []
+        for iid, deducted in agg.items():
+            inv = inv_map.get(iid)
+            if inv:
+                out.append({
+                    "ingredient_name": inv.ingredient_name,
+                    "unit": inv.unit,
+                    "deducted": round(deducted, 2),
+                    "remaining": round(float(inv.quantity), 2),
+                    "minimum": round(float(inv.minimum_quantity), 2),
+                })
+        return out
 
 
 def cancel_order(SessionFactory: sessionmaker, order_id: int, reason: str, user: dict) -> None:
@@ -606,6 +668,28 @@ def cancel_order(SessionFactory: sessionmaker, order_id: int, reason: str, user:
         order.cancel_reason = reason.strip()
         order.cancelled_by = admin["full_name"]
         order.cancelled_at = now_vn()
+
+        # Restore auto-deducted inventory when order is cancelled
+        sale_txs = db.scalars(
+            select(InventoryTransaction)
+            .where(InventoryTransaction.reference_order_id == order.id, InventoryTransaction.transaction_type == "AUTO_SALE")
+        ).all()
+        for tx in sale_txs:
+            inv = db.get(Inventory, tx.inventory_id)
+            if inv:
+                ret_qty = abs(float(tx.quantity))
+                inv.quantity = float(inv.quantity) + ret_qty
+                db.add(
+                    InventoryTransaction(
+                        inventory_id=inv.id,
+                        transaction_type="CANCEL_RETURN",
+                        quantity=ret_qty,
+                        reference_order_id=order.id,
+                        note=f"Hoàn kho hủy đơn {order.order_code}",
+                        created_by=admin["full_name"],
+                    )
+                )
+
         db.add(
             AuditLog(
                 user_id=admin["id"],
@@ -767,8 +851,9 @@ def generate_receipt_pdf(
     c.setFont(f_bold, 9.5)
     c.drawCentredString(center, y, "HÓA ĐƠN BÁN HÀNG"); y -= 4.5 * mm
     c.setFont(f_reg, 8)
+    created_vn = to_vn_dt(order.created_at)
     c.drawString(left, y, f"Mã HĐ    : {order.order_code}"); y -= 3.8 * mm
-    c.drawString(left, y, f"Thời gian: {order.created_at.strftime('%d/%m/%Y %H:%M')}"); y -= 3.8 * mm
+    c.drawString(left, y, f"Thời gian: {created_vn.strftime('%d/%m/%Y %H:%M')}"); y -= 3.8 * mm
     c.drawString(left, y, f"Thu ngân : {order.staff_name_snapshot}"); y -= 3.8 * mm
     c.drawString(left, y, f"Khách    : {order.customer_name} ({order.order_type})"); y -= 4 * mm
     c.line(left, y, right, y); y -= 4.2 * mm
@@ -858,6 +943,7 @@ def build_printable_receipt_html(
             f"{html.escape(store_settings.get('account_holder', ''))}</div></div>"
         )
 
+    created_vn = to_vn_dt(order.created_at)
     return f"""
     <!DOCTYPE html>
     <html>
@@ -881,7 +967,7 @@ def build_printable_receipt_html(
         </div>
         <div style="text-align:center;font-weight:700;font-size:12.5px;margin-bottom:6px">HÓA ĐƠN BÁN HÀNG</div>
         <div class="row"><span>Mã HĐ:</span><strong>{html.escape(order.order_code)}</strong></div>
-        <div class="row"><span>Ngày giờ:</span><span>{order.created_at.strftime('%d/%m/%Y %H:%M')}</span></div>
+        <div class="row"><span>Ngày giờ:</span><span>{created_vn.strftime('%d/%m/%Y %H:%M')}</span></div>
         <div class="row"><span>Thu ngân:</span><span>{html.escape(order.staff_name_snapshot)}</span></div>
         <div class="row"><span>Khách hàng:</span><span>{html.escape(order.customer_name)} ({html.escape(order.order_type)})</span></div>
         <hr style="border:none;border-top:1px dashed #BBB;margin:8px 0"/>
@@ -913,12 +999,21 @@ def get_dashboard_analytics(SessionFactory: sessionmaker, user: dict, start_date
     with SessionFactory() as db:
         all_orders = db.scalars(select(Order).options(selectinload(Order.items))).all()
 
-    paid_range = [o for o in all_orders if o.order_status != "Đã hủy" and start_dt <= o.created_at.replace(tzinfo=None) <= end_dt]
-    cancelled_range = [o for o in all_orders if o.order_status == "Đã hủy" and start_dt <= o.created_at.replace(tzinfo=None) <= end_dt]
+    paid_range = [
+        o for o in all_orders
+        if o.order_status != "Đã hủy" and start_dt <= to_vn_dt(o.created_at).replace(tzinfo=None) <= end_dt
+    ]
+    cancelled_range = [
+        o for o in all_orders
+        if o.order_status == "Đã hủy" and start_dt <= to_vn_dt(o.created_at).replace(tzinfo=None) <= end_dt
+    ]
 
-    today_rev = sum(o.total for o in all_orders if o.order_status != "Đã hủy" and o.created_at.date() == today)
-    month_rev = sum(o.total for o in all_orders if o.order_status != "Đã hủy" and o.created_at.date() >= month_start)
+    today_rev = sum(o.total for o in all_orders if o.order_status != "Đã hủy" and to_vn_dt(o.created_at).date() == today)
+    month_rev = sum(o.total for o in all_orders if o.order_status != "Đã hủy" and to_vn_dt(o.created_at).date() >= month_start)
     total_rev = sum(o.total for o in paid_range)
+    total_cost = sum(int(it.cost_price_snapshot) * int(it.quantity) for o in paid_range for it in o.items)
+    gross_profit = total_rev - total_cost
+    profit_margin = round((gross_profit / total_rev * 100.0), 1) if total_rev else 0.0
     total_disc = sum(o.discount for o in paid_range)
     total_cnt = len(paid_range)
     total_cups = sum(it.quantity for o in paid_range for it in o.items)
@@ -927,11 +1022,13 @@ def get_dashboard_analytics(SessionFactory: sessionmaker, user: dict, start_date
     orders_df = pd.DataFrame([
         {
             "order_code": o.order_code,
-            "day": o.created_at.strftime("%Y-%m-%d"),
-            "month": o.created_at.strftime("%Y-%m"),
+            "day": to_vn_dt(o.created_at).strftime("%Y-%m-%d"),
+            "month": to_vn_dt(o.created_at).strftime("%Y-%m"),
             "staff": o.staff_name_snapshot,
             "payment_method": o.payment_method,
             "total": o.total,
+            "cost": sum(int(it.cost_price_snapshot) * int(it.quantity) for it in o.items),
+            "profit": o.total - sum(int(it.cost_price_snapshot) * int(it.quantity) for it in o.items),
             "discount": o.discount,
         }
         for o in paid_range
@@ -947,6 +1044,7 @@ def get_dashboard_analytics(SessionFactory: sessionmaker, user: dict, start_date
                 "category": prod_cat.get(it.product_id, "Khác"),
                 "quantity": it.quantity,
                 "line_total": it.line_total,
+                "line_profit": it.line_total - int(it.cost_price_snapshot) * int(it.quantity),
             })
     items_df = pd.DataFrame(items_rows)
 
@@ -955,6 +1053,9 @@ def get_dashboard_analytics(SessionFactory: sessionmaker, user: dict, start_date
             "today_revenue": today_rev,
             "month_revenue": month_rev,
             "range_revenue": total_rev,
+            "total_cost": total_cost,
+            "gross_profit": gross_profit,
+            "profit_margin": profit_margin,
             "total_orders": total_cnt,
             "total_cups": total_cups,
             "avg_order": avg_order,
