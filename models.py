@@ -1,0 +1,317 @@
+"""SQLAlchemy 2.0 ORM Models & Database Engine (PostgreSQL/Supabase + SQLite local dev)."""
+from datetime import datetime
+import os
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    event,
+    select,
+)
+from sqlalchemy.orm import DeclarativeBase, relationship, sessionmaker
+import streamlit as st
+
+BASE_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = BASE_DIR / "assets"
+PRODUCTS_DIR = ASSETS_DIR / "products"
+TOPPINGS_DIR = ASSETS_DIR / "toppings"
+LOGOS_DIR = ASSETS_DIR / "logos"
+FONTS_DIR = ASSETS_DIR / "fonts"
+RECEIPTS_DIR = BASE_DIR / "receipts"
+BACKUP_DIR = BASE_DIR / "backups"
+
+TIMEZONE = "Asia/Ho_Chi_Minh"
+DEFAULT_SQLITE_PATH = BASE_DIR / "atelier_tea.db"
+
+
+def now_vn() -> datetime:
+    return datetime.now(ZoneInfo(TIMEZONE))
+
+
+def get_database_url() -> str:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        try:
+            url = str(st.secrets.get("DATABASE_URL", "")).strip()
+        except Exception:
+            url = ""
+    if url:
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql+psycopg2://", 1)
+        elif url.startswith("postgresql://") and "+psycopg2" not in url:
+            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        return url
+    sqlite_path = os.environ.get("ATELIER_SQLITE_PATH", str(DEFAULT_SQLITE_PATH))
+    return f"sqlite:///{sqlite_path}"
+
+
+def build_engine(db_url: str | None = None):
+    url = db_url or get_database_url()
+    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    engine = create_engine(url, echo=False, pool_pre_ping=True, connect_args=connect_args)
+    if url.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragma(dbapi_conn, _conn_record):
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.close()
+    return engine
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(64), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    full_name = Column(String(120), nullable=False)
+    phone = Column(String(30), default="", nullable=False)
+    role = Column(String(20), nullable=False, default="staff")  # admin | staff
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, onupdate=now_vn)
+
+
+class Category(Base):
+    __tablename__ = "categories"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), unique=True, nullable=False)
+    description = Column(String(255), default="", nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    products = relationship("Product", back_populates="category")
+
+
+class Product(Base):
+    __tablename__ = "products"
+    id = Column(Integer, primary_key=True)
+    category_id = Column(Integer, ForeignKey("categories.id", ondelete="RESTRICT"), nullable=False, index=True)
+    sku = Column(String(40), unique=True, nullable=False)
+    name = Column(String(120), unique=True, nullable=False)
+    description = Column(Text, default="", nullable=False)
+    image_url = Column(String(255), default="", nullable=False)
+    cost_price = Column(Integer, nullable=False, default=0)
+    base_price = Column(Integer, nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    is_featured = Column(Boolean, nullable=False, default=False)
+    is_new = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, onupdate=now_vn)
+
+    category = relationship("Category", back_populates="products")
+    sizes = relationship("ProductSize", back_populates="product", cascade="all, delete-orphan")
+    recipes = relationship("ProductRecipe", back_populates="product", cascade="all, delete-orphan")
+
+
+class ProductSize(Base):
+    __tablename__ = "product_sizes"
+    id = Column(Integer, primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    size_name = Column(String(10), nullable=False)  # S, M, L
+    additional_price = Column(Integer, nullable=False, default=0)
+    product = relationship("Product", back_populates="sizes")
+
+
+class Topping(Base):
+    __tablename__ = "toppings"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), unique=True, nullable=False)
+    price = Column(Integer, nullable=False, default=0)
+    image_url = Column(String(255), default="", nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True)
+    order_code = Column(String(40), unique=True, nullable=False, index=True)
+    idempotency_key = Column(String(64), unique=True, nullable=False)
+    customer_name = Column(String(120), default="Khách lẻ", nullable=False)
+    staff_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    staff_name_snapshot = Column(String(120), default="", nullable=False)
+    order_type = Column(String(20), nullable=False, default="Tại quầy")
+    subtotal = Column(Integer, nullable=False)
+    discount = Column(Integer, nullable=False, default=0)
+    delivery_fee = Column(Integer, nullable=False, default=0)
+    total = Column(Integer, nullable=False)
+    payment_method = Column(String(30), nullable=False, default="Tiền mặt")
+    payment_status = Column(String(20), nullable=False, default="Đã thanh toán")
+    order_status = Column(String(20), nullable=False, default="Hoàn thành", index=True)
+    cancel_reason = Column(String(255), default="", nullable=False)
+    cancelled_by = Column(String(120), default="", nullable=False)
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    note = Column(Text, default="", nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, index=True)
+
+    items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
+
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+    id = Column(Integer, primary_key=True)
+    order_id = Column(Integer, ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="SET NULL"))
+    product_name_snapshot = Column(String(120), nullable=False)
+    size_name = Column(String(10), nullable=False)
+    base_price_snapshot = Column(Integer, nullable=False)
+    cost_price_snapshot = Column(Integer, nullable=False, default=0)
+    size_extra_snapshot = Column(Integer, nullable=False, default=0)
+    quantity = Column(Integer, nullable=False)
+    sugar_level = Column(String(20), nullable=False, default="70%")
+    ice_level = Column(String(30), nullable=False, default="Bình thường")
+    topping_total = Column(Integer, nullable=False, default=0)
+    line_total = Column(Integer, nullable=False)
+
+    order = relationship("Order", back_populates="items")
+    toppings = relationship("OrderItemTopping", back_populates="order_item", cascade="all, delete-orphan")
+
+
+class OrderItemTopping(Base):
+    __tablename__ = "order_item_toppings"
+    id = Column(Integer, primary_key=True)
+    order_item_id = Column(Integer, ForeignKey("order_items.id", ondelete="CASCADE"), nullable=False, index=True)
+    topping_id = Column(Integer, ForeignKey("toppings.id", ondelete="SET NULL"))
+    topping_name_snapshot = Column(String(100), nullable=False)
+    topping_price_snapshot = Column(Integer, nullable=False)
+
+    order_item = relationship("OrderItem", back_populates="toppings")
+
+
+class Inventory(Base):
+    __tablename__ = "inventory"
+    id = Column(Integer, primary_key=True)
+    ingredient_name = Column(String(120), unique=True, nullable=False)
+    unit = Column(String(30), nullable=False)
+    quantity = Column(Float, nullable=False, default=0.0)
+    minimum_quantity = Column(Float, nullable=False, default=5.0)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, onupdate=now_vn)
+
+
+class InventoryTransaction(Base):
+    __tablename__ = "inventory_transactions"
+    id = Column(Integer, primary_key=True)
+    inventory_id = Column(Integer, ForeignKey("inventory.id", ondelete="CASCADE"), nullable=False, index=True)
+    transaction_type = Column(String(20), nullable=False)  # IN | OUT | ADJUST | AUTO_SALE
+    quantity = Column(Float, nullable=False)
+    reference_order_id = Column(Integer, ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+    note = Column(String(255), default="", nullable=False)
+    created_by = Column(String(120), default="", nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn)
+
+
+class ProductRecipe(Base):
+    __tablename__ = "product_recipes"
+    id = Column(Integer, primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    inventory_id = Column(Integer, ForeignKey("inventory.id", ondelete="CASCADE"), nullable=False)
+    quantity_required = Column(Float, nullable=False)
+
+    product = relationship("Product", back_populates="recipes")
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    action = Column(String(60), nullable=False)
+    entity_type = Column(String(40), default="", nullable=False)
+    entity_id = Column(String(40), default="", nullable=False)
+    description = Column(Text, default="", nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn, index=True)
+
+
+def init_db(engine=None) -> sessionmaker:
+    RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    eng = engine or build_engine()
+    Base.metadata.create_all(eng)
+    return sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
+
+
+def seed_initial_data(SessionFactory: sessionmaker) -> None:
+    with SessionFactory() as db:
+        if db.scalar(select(Category.id).limit(1)) is None:
+            cats = [
+                Category(name="Trà sữa", description="Trà sữa đậm vị pha chế thủ công"),
+                Category(name="Trà trái cây", description="Trà ủ lạnh kết hợp trái cây tươi"),
+                Category(name="Matcha", description="Matcha Uji Nhật Bản cao cấp"),
+                Category(name="Cà phê", description="Cà phê phin & espresso hiện đại"),
+                Category(name="Đá xay", description="Thức uống đá xay mát lạnh"),
+                Category(name="Topping", description="Topping dùng thêm"),
+            ]
+            db.add_all(cats)
+            db.flush()
+
+        if db.scalar(select(Topping.id).limit(1)) is None:
+            tops = [
+                Topping(name="Trân châu đen", price=5000, image_url="assets/toppings/tran_chau_den.png"),
+                Topping(name="Trân châu trắng", price=7000, image_url="assets/toppings/tran_chau_trang.png"),
+                Topping(name="Pudding trứng", price=8000, image_url="assets/toppings/pudding_trung.png"),
+                Topping(name="Kem cheese", price=10000, image_url="assets/toppings/kem_cheese.png"),
+                Topping(name="Thạch trái cây", price=6000, image_url="assets/toppings/thach_trai_cay.png"),
+                Topping(name="Thạch cà phê", price=6000, image_url="assets/toppings/tran_chau_den.png"),
+                Topping(name="Thạch dừa", price=5000, image_url="assets/toppings/thach_dua.png"),
+            ]
+            db.add_all(tops)
+            db.flush()
+
+        if db.scalar(select(Product.id).limit(1)) is None:
+            cat_map = {c.name: c.id for c in db.scalars(select(Category)).all()}
+            menu = [
+                ("AT-TS01", "Trà sữa", "Trà sữa đường đen", "Hồng trà đậm vị cùng trân châu đường đen dẻo mềm", 45000, 16000, "assets/products/ts_duong_den.png", True, False),
+                ("AT-TS02", "Trà sữa", "Trà sữa dâu", "Trà sữa kem dâu tươi thanh ngọt dịu nhẹ", 48000, 17000, "assets/products/ts_dau.png", False, True),
+                ("AT-TS03", "Trà sữa", "Trà sữa ô long", "Ô long rang thơm nồng hậu vị ngọt thanh", 42000, 15000, "assets/products/ts_olong.png", False, False),
+                ("AT-TS04", "Trà sữa", "Trà sữa truyền thống", "Hương vị nguyên bản đậm đà cân bằng", 39000, 14000, "assets/products/ts_truyen_thong.png", True, False),
+                ("AT-MC01", "Matcha", "Matcha Latte", "Matcha Uji Nhật Bản hòa quyện sữa tươi béo ngậy", 49000, 18000, "assets/products/matcha_latte.png", True, False),
+                ("AT-DX01", "Đá xay", "Socola đá xay", "Socola nguyên chất xay mịn cùng kem tươi", 55000, 20000, "assets/products/socola_da_xay.png", True, False),
+                ("AT-TT01", "Trà trái cây", "Trà xoài nhiệt đới", "Trà nhài ủ lạnh cùng xoài chín mọng", 52000, 18000, "assets/products/tra_xoai.png", False, True),
+                ("AT-TT02", "Trà trái cây", "Trà vải hoa nhài", "Vải thiều ngọt thanh kết hợp hương hoa nhài", 52000, 18000, "assets/products/tra_vai.png", True, False),
+                ("AT-TT03", "Trà trái cây", "Trà chanh dây", "Chanh dây tươi chua ngọt giải nhiệt sảng khoái", 49000, 16000, "assets/products/tra_chanh_day.png", False, False),
+                ("AT-TS05", "Trà sữa", "Hồng trà sữa cổ điển", "Hồng trà ủ chuẩn vị kết hợp sữa béo", 42000, 14000, "assets/products/hong_tra_sua.png", False, False),
+                ("AT-TT04", "Trà trái cây", "Trà đào cam sả", "Đào miếng giòn ngọt cùng cam vàng và sả thơm", 49000, 16000, "assets/products/tra_dao.png", True, False),
+                ("AT-TT05", "Trà trái cây", "Trà chanh mật ong", "Chanh vàng tươi kết hợp mật ong rừng thanh mát", 45000, 14000, "assets/products/tra_chanh_mat_ong.png", False, True),
+            ]
+            for sku, cname, name, desc, bp, cp, img, feat, is_n in menu:
+                p = Product(
+                    category_id=cat_map[cname], sku=sku, name=name, description=desc,
+                    image_url=img, cost_price=cp, base_price=bp, is_active=True,
+                    is_featured=feat, is_new=is_n,
+                )
+                p.sizes = [
+                    ProductSize(size_name="S", additional_price=0),
+                    ProductSize(size_name="M", additional_price=5000),
+                    ProductSize(size_name="L", additional_price=12000),
+                ]
+                db.add(p)
+            db.flush()
+
+        if db.scalar(select(Inventory.id).limit(1)) is None:
+            ing = [
+                ("Trà đen", "gram", 5000.0, 1000.0),
+                ("Trà ô long", "gram", 4000.0, 1000.0),
+                ("Matcha", "gram", 2000.0, 500.0),
+                ("Sữa tươi", "ml", 20000.0, 5000.0),
+                ("Sữa đặc", "ml", 10000.0, 2000.0),
+                ("Đường", "ml", 15000.0, 3000.0),
+                ("Trân châu", "gram", 8000.0, 2000.0),
+                ("Thạch", "gram", 6000.0, 1500.0),
+                ("Ly", "cái", 500.0, 100.0),
+                ("Nắp", "cái", 500.0, 100.0),
+                ("Ống hút", "cái", 500.0, 100.0),
+            ]
+            db.add_all([Inventory(ingredient_name=n, unit=u, quantity=q, minimum_quantity=m) for n, u, q, m in ing])
+
+        db.commit()
