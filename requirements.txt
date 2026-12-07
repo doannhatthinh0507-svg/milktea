@@ -1,4 +1,6 @@
 streamlit
+sqlalchemy>=2.0.0
+psycopg2-binary
 pandas
 plotly
 reportlab
