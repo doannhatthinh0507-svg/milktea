@@ -41,7 +41,7 @@ def inject_brand_css() -> None:
             color: #142B46;
         }
         .block-container {
-            padding-top: 1rem;
+            padding-top: 2.8rem;
             padding-bottom: 1.5rem;
             max-width: 1520px;
         }
@@ -52,8 +52,6 @@ def inject_brand_css() -> None:
         /* Sidebar #142B46 */
         section[data-testid="stSidebar"] {
             background-color: #142B46;
-            min-width: 215px !important;
-            max-width: 225px !important;
             border-right: 1px solid #203B57;
         }
         section[data-testid="stSidebar"] * {
@@ -193,7 +191,7 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
     with col_brand:
         hero = ASSETS_DIR / "login_hero.png"
         if hero.exists():
-            st.image(str(hero), width="stretch")
+            st.image(str(hero), use_container_width=True)
 
     with col_form:
         logo_circle = LOGOS_DIR / "logo_circle.png"
@@ -247,7 +245,7 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
 @st.dialog("Tùy chỉnh đồ uống")
 def _customize_dialog(product: dict, toppings: list[dict]) -> None:
     c1, c2 = st.columns([1, 2])
-    c1.image(svc.resolve_image(product["image_url"]), width="stretch")
+    c1.image(svc.resolve_image(product["image_url"]), use_container_width=True)
     c2.markdown(f"### {product['name']}")
     c2.caption(product["description"])
     c2.markdown(f"Giá cơ bản: **{svc.money(product['base_price'])}**")
@@ -339,7 +337,7 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
     with col_prod:
         banner = ASSETS_DIR / "banner_signature.png"
         if banner.exists():
-            st.image(str(banner), width="stretch")
+            st.image(str(banner), use_container_width=True)
 
         c_cat, c_q = st.columns([2.5, 1.3])
         sel_cat = c_cat.segmented_control("Danh mục", ["Tất cả"] + cats, default="Tất cả", label_visibility="collapsed") or "Tất cả"
@@ -363,7 +361,9 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
                 cols = st.columns(4, gap="small")
                 for idx, prod in enumerate(page_items[rs : rs + 4]):
                     with cols[idx], st.container(border=True):
-                        st.image(svc.resolve_image(prod["image_url"]), width="stretch")
+                        p_img = svc.resolve_image(prod["image_url"])
+                        if p_img:
+                            st.image(p_img, use_container_width=True)
                         badges = ""
                         if prod["is_featured"]:
                             badges += "<span class='badge-pill badge-best'>Bán chạy</span>"
@@ -405,7 +405,9 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
         else:
             for i, it in enumerate(cart):
                 ct, cd, ca = st.columns([0.9, 2.7, 1.9])
-                ct.image(svc.resolve_image(it.get("image_url")), width="stretch")
+                c_img = svc.resolve_image(it.get("image_url"))
+                if c_img:
+                    ct.image(c_img, use_container_width=True)
                 tp = f"<br>Topping: {', '.join(it['topping_names'])}" if it["topping_names"] else ""
                 cd.markdown(
                     f"**{it['product_name']}** ({it['size_name']})<br>"
