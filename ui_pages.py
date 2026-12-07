@@ -8,8 +8,6 @@ from sqlalchemy.orm import sessionmaker, selectinload
 import streamlit as st
 
 from models import (
-    ASSETS_DIR,
-    LOGOS_DIR,
     AuditLog,
     Category,
     Inventory,
@@ -24,6 +22,22 @@ from models import (
     now_vn,
 )
 import services as svc
+
+LEAF_SVG = """
+<svg width="30" height="30" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M18 30C18 20 22 11 31 7C30 16 25 23 18 25" stroke="#C59B56" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18 30C18 22 14 14 6 11C7 19 12 24 18 25" stroke="#E8CB91" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18 25V33" stroke="#C59B56" stroke-width="2" stroke-linecap="round"/>
+</svg>
+"""
+
+BOTANICAL_SIDEBAR_SVG = """
+<svg viewBox="0 0 180 48" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:42px;opacity:0.4;pointer-events:none;margin-top:4px">
+  <path d="M-10 46 C40 34, 95 22, 155 6" stroke="#E8CB91" stroke-width="1.3"/>
+  <path d="M45 32 C55 20, 82 14, 102 14 C96 24, 76 31, 45 32 Z" stroke="#E8CB91" stroke-width="1.1"/>
+  <path d="M72 26 C88 28, 108 33, 118 41 C95 41, 80 35, 72 26 Z" stroke="#C59B56" stroke-width="1.1"/>
+</svg>
+"""
 
 
 def inject_brand_css() -> None:
@@ -40,51 +54,138 @@ def inject_brand_css() -> None:
             background-color: #FAF9F6;
             color: #142B46;
         }
+        header[data-testid="stHeader"] {
+            background: transparent;
+            height: 2.2rem;
+        }
         .block-container {
-            padding-top: 2.8rem;
-            padding-bottom: 1.5rem;
+            padding-top: 2.2rem;
+            padding-bottom: 1.2rem;
             max-width: 1520px;
         }
         h1, h2, h3, .brand-serif {
             font-family: 'Playfair Display', Georgia, serif !important;
             color: #142B46;
         }
-        /* Sidebar #142B46 */
+        /* Luxury Navy Sidebar (#142B46) */
         section[data-testid="stSidebar"] {
-            background-color: #142B46;
+            background: linear-gradient(180deg, #142B46 0%, #0D1C30 100%);
             border-right: 1px solid #203B57;
         }
         section[data-testid="stSidebar"] * {
-            color: #FAF9F6;
+            color: #F3F0E9;
         }
         section[data-testid="stSidebar"] .stButton > button {
-            background-color: transparent;
-            color: #E7E1D7;
-            border: 1px solid rgba(232, 203, 145, 0.16);
-            border-radius: 10px;
-            font-weight: 500;
-            text-align: left;
-            padding: 0.55rem 0.9rem;
+            background-color: transparent !important;
+            color: #E7E1D7 !important;
+            border: 1px solid transparent !important;
+            border-radius: 12px !important;
+            font-weight: 500 !important;
+            text-align: left !important;
+            justify-content: flex-start !important;
+            padding: 0.58rem 0.9rem !important;
+            transition: all 0.15s ease !important;
         }
         section[data-testid="stSidebar"] .stButton > button:hover {
-            background-color: #203B57;
-            border-color: #B38A50;
-            color: #FFFFFF;
+            background-color: rgba(232, 203, 145, 0.14) !important;
+            color: #FFFFFF !important;
         }
         section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
             background: linear-gradient(90deg, #E8CB91 0%, #B38A50 100%) !important;
             color: #142B46 !important;
             font-weight: 700 !important;
             border: none !important;
+            box-shadow: 0 4px 12px rgba(179, 138, 80, 0.28) !important;
         }
-        /* Header & Avatar */
-        .header-bar {
+        section[data-testid="stSidebar"] .stButton > button[kind="primary"] span {
+            color: #142B46 !important;
+        }
+        /* Global compact button typography so labels never truncate */
+        .stButton > button {
+            border-radius: 10px;
+            font-weight: 600;
+            font-size: 13px;
+            padding: 0.35rem 0.45rem;
+            min-height: 36px;
+            white-space: nowrap;
+        }
+        div[data-testid="stHorizontalBlock"] .stButton > button {
+            padding: 0.3rem 0.35rem !important;
+            font-size: 12.5px !important;
+        }
+        .stButton > button[kind="primary"] {
+            background-color: #142B46;
+            color: #FFFFFF;
+            border: none;
+        }
+        .stButton > button[kind="primary"]:hover {
+            background-color: #203B57;
+        }
+        .stButton > button[kind="secondary"] {
             background-color: #FFFFFF;
+            color: #142B46;
             border: 1px solid #E7E1D7;
-            border-radius: 14px;
-            padding: 10px 18px;
-            margin-bottom: 14px;
         }
+        .stButton > button[kind="secondary"]:hover {
+            border-color: #B38A50;
+            background-color: #FAF9F6;
+        }
+        /* Product Card styling matching Atelier Tea concept */
+        .prod-img-wrap {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 1 / 1;
+            border-radius: 12px;
+            overflow: hidden;
+            background-color: #F3F0E9;
+        }
+        .prod-img-wrap img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+            transition: transform 0.2s ease;
+        }
+        .prod-img-wrap:hover img {
+            transform: scale(1.03);
+        }
+        .prod-badge-overlay {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            font-size: 10px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.92);
+            color: #B38A50;
+            border: 1px solid #E8CB91;
+        }
+        .prod-badge-new {
+            color: #2D9468;
+            border-color: #A7DFC5;
+        }
+        .prod-badge-off {
+            color: #C65D55;
+            border-color: #F3B7B2;
+        }
+        .prod-name {
+            font-family: 'Playfair Display', Georgia, serif;
+            font-size: 14px;
+            font-weight: 700;
+            color: #142B46;
+            margin-top: 8px;
+            line-height: 1.25;
+            min-height: 36px;
+        }
+        .prod-price {
+            font-size: 15px;
+            font-weight: 700;
+            color: #B38A50;
+            white-space: nowrap;
+            margin: 2px 0 8px 0;
+        }
+        /* Avatar chip */
         .avatar-chip {
             display: flex;
             align-items: center;
@@ -103,40 +204,6 @@ def inject_brand_css() -> None:
             align-items: center;
             justify-content: center;
         }
-        /* Product Cards */
-        .prod-name {
-            font-family: 'Playfair Display', Georgia, serif;
-            font-size: 15px;
-            font-weight: 700;
-            color: #142B46;
-            margin-top: 6px;
-            line-height: 1.25;
-            min-height: 38px;
-        }
-        .prod-desc {
-            font-size: 12px;
-            color: #81796D;
-            line-height: 1.35;
-            min-height: 32px;
-            margin-bottom: 6px;
-        }
-        .prod-price {
-            font-size: 15px;
-            font-weight: 600;
-            color: #B38A50;
-        }
-        .badge-pill {
-            display: inline-block;
-            font-size: 10px;
-            font-weight: 600;
-            padding: 2px 8px;
-            border-radius: 999px;
-            margin-right: 4px;
-        }
-        .badge-best { background-color: #F3F0E9; color: #B38A50; border: 1px solid #E8CB91; }
-        .badge-new { background-color: #E6F4EE; color: #2D9468; }
-        .badge-off { background-color: #FCEAEA; color: #C65D55; }
-        /* KPI Cards */
         .kpi-card {
             background-color: #FFFFFF;
             border: 1px solid #E7E1D7;
@@ -145,27 +212,22 @@ def inject_brand_css() -> None:
         }
         .kpi-label { font-size: 12px; color: #81796D; font-weight: 500; }
         .kpi-value { font-size: 20px; font-weight: 700; color: #142B46; margin-top: 4px; }
-        /* Primary buttons */
-        .stButton > button[kind="primary"] {
-            background-color: #142B46;
-            color: #FFFFFF;
-            border: none;
-            border-radius: 10px;
-            font-weight: 600;
-        }
-        .stButton > button[kind="primary"]:hover {
-            background-color: #203B57;
-        }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
 
+def _parse_vnd_int(raw: str, default: int = 0) -> int:
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    return int(digits) if digits else default
+
+
 def render_login_page(SessionFactory: sessionmaker) -> None:
     if not svc.bootstrap_admin_from_env(SessionFactory):
         _, col, _ = st.columns([1, 1.3, 1])
         with col, st.container(border=True):
+            st.markdown(f"<div style='text-align:center'>{LEAF_SVG}</div>", unsafe_allow_html=True)
             st.subheader("Thiết lập Quản trị viên ban đầu")
             st.caption("Hệ thống chưa có tài khoản Admin. Vui lòng tạo tài khoản quản trị đầu tiên.")
             with st.form("bootstrap_form"):
@@ -179,7 +241,7 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
                     else:
                         try:
                             svc.create_user(SessionFactory, u, p1, fn, "", "admin")
-                            st.success("Đã tạo tài khoản Admin. Đang chuyển đến đăng nhập...")
+                            st.success("Đã tạo tài khoản Admin.")
                             st.rerun()
                         except Exception as exc:
                             st.error(str(exc))
@@ -189,29 +251,41 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
     col_brand, col_form = st.columns([45, 55], gap="large")
 
     with col_brand:
-        hero = ASSETS_DIR / "login_hero.png"
-        if hero.exists():
-            st.image(str(hero), use_container_width=True)
-
-    with col_form:
-        logo_circle = LOGOS_DIR / "logo_circle.png"
-        if logo_circle.exists():
-            _, c_lc, _ = st.columns([2, 1, 2])
-            c_lc.image(str(logo_circle), width=82)
+        hero_uri = svc.login_hero_uri()
         st.markdown(
-            "<div style='text-align:center;margin-bottom:16px'>"
-            "<h1 style='margin-bottom:4px'>Đăng nhập hệ thống</h1>"
-            "<div style='color:#81796D;font-size:14px'>Vui lòng chọn tài khoản và nhập thông tin để tiếp tục</div>"
-            "</div>",
+            f"<div style='border-radius:18px;overflow:hidden;box-shadow:0 12px 32px rgba(20,43,70,0.16);border:1px solid #E8CB91'>"
+            f"<img src='{hero_uri}' style='width:100%;display:block;object-fit:cover'/></div>",
+            unsafe_allow_html=True,
+        )
+
+    with col_form, st.container(border=True):
+        st.markdown(
+            f"<div style='text-align:center;margin-top:4px;margin-bottom:16px'>"
+            f"{LEAF_SVG}"
+            f"<h1 style='margin:6px 0 4px 0;font-size:32px'>Đăng nhập hệ thống</h1>"
+            f"<div style='color:#81796D;font-size:13px'>Vui lòng chọn tài khoản và nhập thông tin để tiếp tục</div>"
+            f"</div>",
             unsafe_allow_html=True,
         )
 
         rc1, rc2 = st.columns(2, gap="small")
         is_adm = st.session_state["login_role_card"] == "admin"
-        if rc1.button("Admin\nQuản lý toàn bộ hệ thống", key="rc_admin", type="primary" if is_adm else "secondary", use_container_width=True):
+        if rc1.button(
+            "Admin\nQuản lý toàn hệ thống",
+            key="rc_admin",
+            icon=":material/storefront:",
+            type="primary" if is_adm else "secondary",
+            use_container_width=True,
+        ):
             st.session_state["login_role_card"] = "admin"
             st.rerun()
-        if rc2.button("Nhân viên\nBán hàng và tạo hóa đơn", key="rc_staff", type="primary" if not is_adm else "secondary", use_container_width=True):
+        if rc2.button(
+            "Nhân viên\nBán hàng và tạo hóa đơn",
+            key="rc_staff",
+            icon=":material/group:",
+            type="primary" if not is_adm else "secondary",
+            use_container_width=True,
+        ):
             st.session_state["login_role_card"] = "staff"
             st.rerun()
 
@@ -237,15 +311,20 @@ def render_login_page(SessionFactory: sessionmaker) -> None:
 
         st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:16px 0'>", unsafe_allow_html=True)
         f1, f2, f3 = st.columns(3)
-        f1.markdown("<div style='text-align:center'><strong>Bán hàng nhanh</strong><br><span style='font-size:12px;color:#81796D'>Tính bill, in hóa đơn</span></div>", unsafe_allow_html=True)
-        f2.markdown("<div style='text-align:center'><strong>Quản lý doanh thu</strong><br><span style='font-size:12px;color:#81796D'>Thống kê, báo cáo</span></div>", unsafe_allow_html=True)
-        f3.markdown("<div style='text-align:center'><strong>Quản lý sản phẩm</strong><br><span style='font-size:12px;color:#81796D'>Menu, giá, tồn kho</span></div>", unsafe_allow_html=True)
+        f1.markdown("<div style='text-align:center'><strong style='font-size:13px'>Bán hàng nhanh</strong><br><span style='font-size:11px;color:#81796D'>Tính bill, in hóa đơn</span></div>", unsafe_allow_html=True)
+        f2.markdown("<div style='text-align:center'><strong style='font-size:13px'>Quản lý doanh thu</strong><br><span style='font-size:11px;color:#81796D'>Thống kê, báo cáo</span></div>", unsafe_allow_html=True)
+        f3.markdown("<div style='text-align:center'><strong style='font-size:13px'>Quản lý sản phẩm</strong><br><span style='font-size:11px;color:#81796D'>Menu, giá, tồn kho</span></div>", unsafe_allow_html=True)
 
 
 @st.dialog("Tùy chỉnh đồ uống")
 def _customize_dialog(product: dict, toppings: list[dict]) -> None:
     c1, c2 = st.columns([1, 2])
-    c1.image(svc.resolve_image(product["image_url"]), use_container_width=True)
+    img_uri = svc.image_data_uri(product.get("image_url"), product["name"])
+    c1.markdown(
+        f"<div style='border-radius:12px;overflow:hidden;border:1px solid #E7E1D7'>"
+        f"<img src='{img_uri}' style='width:100%;aspect-ratio:1/1;object-fit:cover;display:block'/></div>",
+        unsafe_allow_html=True,
+    )
     c2.markdown(f"### {product['name']}")
     c2.caption(product["description"])
     c2.markdown(f"Giá cơ bản: **{svc.money(product['base_price'])}**")
@@ -261,7 +340,7 @@ def _customize_dialog(product: dict, toppings: list[dict]) -> None:
 
     cs, ci = st.columns(2)
     sugar = cs.selectbox("Mức đường", svc.SUGAR_LEVELS, index=3)
-    ice = ci.selectbox("Mức đá", svc.ICE_LEVELS, index=2)
+    ice = ci.selectbox("Mức đá", svc.ICE_LEVELS, index=1)
 
     top_map = {t["id"]: t for t in toppings}
     selected_top_ids = st.multiselect(
@@ -270,13 +349,19 @@ def _customize_dialog(product: dict, toppings: list[dict]) -> None:
         format_func=lambda tid: f"{top_map[tid]['name']} (+{svc.money(top_map[tid]['price'])})",
     )
     if selected_top_ids:
-        t_cols = st.columns(min(4, len(selected_top_ids)))
-        for idx, tid in enumerate(selected_top_ids[:4]):
-            t_img = svc.resolve_image(top_map[tid]["image_url"])
-            if t_img:
-                t_cols[idx].image(t_img, width=48, caption=top_map[tid]["name"])
+        t_html = "<div style='display:flex;gap:10px;flex-wrap:wrap;margin:6px 0'>"
+        for tid in selected_top_ids[:6]:
+            t_uri = svc.image_data_uri(top_map[tid]["image_url"], top_map[tid]["name"])
+            t_html += (
+                f"<div style='text-align:center;font-size:11px;color:#81796D'>"
+                f"<img src='{t_uri}' style='width:44px;height:44px;border-radius:50%;object-fit:cover;border:1px solid #E7E1D7;display:block;margin:0 auto 2px auto'/>"
+                f"{top_map[tid]['name']}</div>"
+            )
+        t_html += "</div>"
+        st.markdown(t_html, unsafe_allow_html=True)
 
-    qty = int(st.number_input("Số lượng", min_value=1, max_value=99, value=1, step=1))
+    qty = _parse_vnd_int(st.text_input("Số lượng", value="1"), 1)
+    qty = max(1, min(99, qty))
     unit_price = product["base_price"] + size_map[size_name] + sum(top_map[tid]["price"] for tid in selected_top_ids)
     st.info(f"Đơn giá: **{svc.money(unit_price)}** | Thành tiền: **{svc.money(unit_price * qty)}**")
 
@@ -309,9 +394,11 @@ def _customize_dialog(product: dict, toppings: list[dict]) -> None:
 
 def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
     st.session_state.setdefault("cart", [])
+    st.session_state.setdefault("favorites", set())
     st.session_state.setdefault("pos_idem", secrets.token_hex(12))
     st.session_state.setdefault("pos_order_type", "Tại quầy")
     st.session_state.setdefault("pos_pay_method", "Tiền mặt")
+    st.session_state.setdefault("pos_cat", "Tất cả")
 
     with SessionFactory() as db:
         cats = [c.name for c in db.scalars(select(Category).where(Category.is_active == True).order_by(Category.id)).all()]
@@ -331,18 +418,37 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
     ]
     top_dicts = [{"id": t.id, "name": t.name, "price": t.price, "image_url": t.image_url} for t in tops]
     cart = st.session_state["cart"]
+    favs = st.session_state["favorites"]
 
-    col_prod, col_cart = st.columns([3.2, 1.8], gap="large")
+    col_prod, col_cart = st.columns([2.95, 2.05], gap="large")
 
+    # Left: Hero Banner + Category Pills (2 clean rows, full names) + 4-Col Product Grid
     with col_prod:
-        banner = ASSETS_DIR / "banner_signature.png"
-        if banner.exists():
-            st.image(str(banner), use_container_width=True)
+        banner_uri = svc.hero_banner_uri()
+        st.markdown(
+            f"<div style='border-radius:16px;overflow:hidden;margin-bottom:12px;box-shadow:0 6px 18px rgba(20,43,70,0.08)'>"
+            f"<img src='{banner_uri}' style='width:100%;display:block;object-fit:cover'/></div>",
+            unsafe_allow_html=True,
+        )
 
-        c_cat, c_q = st.columns([2.5, 1.3])
-        sel_cat = c_cat.segmented_control("Danh mục", ["Tất cả"] + cats, default="Tất cả", label_visibility="collapsed") or "Tất cả"
-        search_q = c_q.text_input("Tìm kiếm", placeholder="Tìm tên đồ uống hoặc SKU...", label_visibility="collapsed")
+        cat_list = ["Tất cả"] + cats
+        for row_start in range(0, len(cat_list), 4):
+            chunk = cat_list[row_start : row_start + 4]
+            cat_cols = st.columns(4, gap="small")
+            for idx, cname in enumerate(chunk):
+                if cat_cols[idx].button(
+                    cname,
+                    key=f"cat_pill_{row_start + idx}",
+                    type="primary" if st.session_state["pos_cat"] == cname else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state["pos_cat"] = cname
+                    st.session_state["pos_page"] = 1
+                    st.rerun()
 
+        search_q = st.text_input("Tìm kiếm", placeholder="Tìm tên đồ uống hoặc mã SKU...", label_visibility="collapsed")
+
+        sel_cat = st.session_state["pos_cat"]
         filtered = [
             p for p in prod_dicts
             if (sel_cat == "Tất cả" or p["category_name"] == sel_cat)
@@ -361,24 +467,26 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
                 cols = st.columns(4, gap="small")
                 for idx, prod in enumerate(page_items[rs : rs + 4]):
                     with cols[idx], st.container(border=True):
-                        p_img = svc.resolve_image(prod["image_url"])
-                        if p_img:
-                            st.image(p_img, use_container_width=True)
-                        badges = ""
-                        if prod["is_featured"]:
-                            badges += "<span class='badge-pill badge-best'>Bán chạy</span>"
-                        if prod["is_new"]:
-                            badges += "<span class='badge-pill badge-new'>Mới</span>"
+                        p_uri = svc.image_data_uri(prod["image_url"], prod["name"])
+                        badge_html = ""
                         if not prod["is_active"]:
-                            badges += "<span class='badge-pill badge-off'>Tạm hết</span>"
+                            badge_html = "<span class='prod-badge-overlay prod-badge-off'>Tạm hết</span>"
+                        elif prod["is_featured"]:
+                            badge_html = "<span class='prod-badge-overlay'>Bán chạy</span>"
+                        elif prod["is_new"]:
+                            badge_html = "<span class='prod-badge-overlay prod-badge-new'>Mới</span>"
+
+                        fav_mark = "♥" if prod["id"] in favs else ""
                         st.markdown(
-                            f"{badges}<div class='prod-name'>{prod['name']}</div>"
-                            f"<div class='prod-desc'>{prod['description'][:52]}</div>",
+                            f"<div class='prod-img-wrap'>"
+                            f"<img src='{p_uri}' alt='{prod['name']}'/>"
+                            f"{badge_html}"
+                            f"</div>"
+                            f"<div class='prod-name'>{prod['name']} {fav_mark}</div>"
+                            f"<div class='prod-price'>{svc.money(prod['base_price'])}</div>",
                             unsafe_allow_html=True,
                         )
-                        p_col, b_col = st.columns([1.4, 1.6])
-                        p_col.markdown(f"<div class='prod-price'>{svc.money(prod['base_price'])}</div>", unsafe_allow_html=True)
-                        if b_col.button("Thêm", key=f"add_pos_{prod['id']}", type="primary", disabled=not prod["is_active"], use_container_width=True):
+                        if st.button("+ Chọn", key=f"add_pos_{prod['id']}", type="primary", disabled=not prod["is_active"], use_container_width=True):
                             _customize_dialog(prod, top_dicts)
 
             if total_pages > 1:
@@ -389,75 +497,108 @@ def render_pos_page(SessionFactory: sessionmaker, user: dict) -> None:
                 if p3.button("Trang sau", disabled=cur_page >= total_pages, use_container_width=True):
                     st.session_state["pos_page"] = cur_page + 1; st.rerun()
 
+    # Right: Hóa đơn & Thanh toán
     with col_cart, st.container(border=True):
-        st.markdown("### Hóa đơn hiện tại")
-        st.caption(f"Thu ngân: {user['full_name']} · {now_vn().strftime('%d/%m/%Y %H:%M')}")
+        h1, h2 = st.columns([1.2, 1])
+        h1.markdown("<h3 style='margin:0;white-space:nowrap'>Hóa đơn mới</h3>", unsafe_allow_html=True)
+        h2.markdown(f"<div style='text-align:right;color:#81796D;font-size:12px;padding-top:6px;white-space:nowrap'>{now_vn().strftime('%d/%m/%Y · %H:%M')}</div>", unsafe_allow_html=True)
         cust_name = st.text_input("Khách hàng", value="Khách lẻ", label_visibility="collapsed", placeholder="Tên khách hàng...")
 
-        ot_cols = st.columns(3)
+        ot_cols = st.columns(3, gap="small")
         for i, ot in enumerate(svc.ORDER_TYPES):
-            if ot_cols[i].button(ot, key=f"ot_{ot}", type="primary" if st.session_state["pos_order_type"] == ot else "secondary", use_container_width=True):
-                st.session_state["pos_order_type"] = ot; st.rerun()
+            if ot_cols[i].button(
+                ot,
+                key=f"ot_{ot}",
+                type="primary" if st.session_state["pos_order_type"] == ot else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["pos_order_type"] = ot
+                st.rerun()
 
         st.divider()
         if not cart:
             st.caption("Giỏ hàng đang trống. Chọn món bên trái để thêm.")
         else:
             for i, it in enumerate(cart):
-                ct, cd, ca = st.columns([0.9, 2.7, 1.9])
-                c_img = svc.resolve_image(it.get("image_url"))
-                if c_img:
-                    ct.image(c_img, use_container_width=True)
+                ct, cd, cp = st.columns([0.9, 3.2, 1.4], vertical_alignment="center")
+                c_uri = svc.image_data_uri(it.get("image_url"), it["product_name"])
+                ct.markdown(
+                    f"<img src='{c_uri}' style='width:46px;height:46px;border-radius:8px;object-fit:cover;border:1px solid #E7E1D7;display:block'/>",
+                    unsafe_allow_html=True,
+                )
                 tp = f"<br>Topping: {', '.join(it['topping_names'])}" if it["topping_names"] else ""
                 cd.markdown(
                     f"**{it['product_name']}** ({it['size_name']})<br>"
-                    f"<span style='font-size:11px;color:#81796D'>Đường {it['sugar_level']} · Đá {it['ice_level']}{tp}</span>",
+                    f"<span style='font-size:11px;color:#81796D'>{it['sugar_level']} đường · {it['ice_level']}{tp}</span>",
                     unsafe_allow_html=True,
                 )
-                bm, bq, bp, bx = ca.columns([1, 0.8, 1, 1])
-                if bm.button("-", key=f"cm_{i}"):
+                cp.markdown(f"<div style='text-align:right;font-weight:700;font-size:13px;color:#142B46;white-space:nowrap'>{svc.money(it['line_total'])}</div>", unsafe_allow_html=True)
+
+                b_m, b_q, b_p, b_x = st.columns([1, 1, 1, 1.3], gap="small")
+                if b_m.button("−", key=f"cm_{i}", use_container_width=True):
                     it["quantity"] -= 1
                     if it["quantity"] <= 0:
                         cart.pop(i)
                     else:
                         it["line_total"] = it["unit_price"] * it["quantity"]
                     st.rerun()
-                bq.markdown(f"<div style='text-align:center;padding-top:6px;font-weight:600'>{it['quantity']}</div>", unsafe_allow_html=True)
-                if bp.button("+", key=f"cp_{i}"):
+                b_q.markdown(f"<div style='text-align:center;padding-top:6px;font-weight:700'>{it['quantity']}</div>", unsafe_allow_html=True)
+                if b_p.button("+", key=f"cp_{i}", use_container_width=True):
                     it["quantity"] += 1
                     it["line_total"] = it["unit_price"] * it["quantity"]
                     st.rerun()
-                if bx.button("×", key=f"cx_{i}"):
+                if b_x.button("Xóa", key=f"cx_{i}", use_container_width=True):
                     cart.pop(i)
                     st.rerun()
-                ca.markdown(f"<div style='text-align:right;font-weight:600;font-size:13px'>{svc.money(it['line_total'])}</div>", unsafe_allow_html=True)
 
         st.divider()
-        disc = int(st.number_input("Giảm giá (đ)", min_value=0, step=1000, value=0))
-        fee = int(st.number_input("Phí giao hàng (đ)", min_value=0, step=5000, value=15000 if st.session_state["pos_order_type"] == "Giao hàng" else 0)) if st.session_state["pos_order_type"] == "Giao hàng" else 0
+        c_d1, c_d2 = st.columns([1.2, 1.6], vertical_alignment="center")
+        c_d1.markdown("<span style='font-size:13px'>Giảm giá (đ)</span>", unsafe_allow_html=True)
+        disc = _parse_vnd_int(c_d2.text_input("Giảm giá (đ)", value="0", label_visibility="collapsed"), 0)
 
-        pm_cols = st.columns(3)
+        fee = 0
+        if st.session_state["pos_order_type"] == "Giao hàng":
+            c_f1, c_f2 = st.columns([1.2, 1.6], vertical_alignment="center")
+            c_f1.markdown("<span style='font-size:13px'>Phí giao hàng (đ)</span>", unsafe_allow_html=True)
+            fee = _parse_vnd_int(c_f2.text_input("Phí giao hàng (đ)", value="15000", label_visibility="collapsed"), 0)
+
+        pm_cols = st.columns([1.05, 1.45, 0.75], gap="small")
         for i, pm in enumerate(svc.PAYMENT_METHODS):
-            if pm_cols[i].button(pm, key=f"pm_{pm}", type="primary" if st.session_state["pos_pay_method"] == pm else "secondary", use_container_width=True):
-                st.session_state["pos_pay_method"] = pm; st.rerun()
+            if pm_cols[i].button(
+                pm,
+                key=f"pm_{pm}",
+                type="primary" if st.session_state["pos_pay_method"] == pm else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["pos_pay_method"] = pm
+                st.rerun()
 
         pm = st.session_state["pos_pay_method"]
         pre = svc.calc_bill_totals([i["line_total"] for i in cart], disc, fee, 0, pm)
-        tendered = int(st.number_input("Tiền khách đưa (đ)", min_value=0, step=5000, value=pre["total"])) if pm == "Tiền mặt" and pre["total"] > 0 else 0
+        tendered = 0
+        if pm == "Tiền mặt" and pre["total"] > 0:
+            c_t1, c_t2 = st.columns([1.2, 1.6], vertical_alignment="center")
+            c_t1.markdown("<span style='font-size:13px'>Khách đưa (đ)</span>", unsafe_allow_html=True)
+            tendered = _parse_vnd_int(
+                c_t2.text_input("Tiền khách đưa (đ)", value=str(pre["total"]), label_visibility="collapsed"),
+                pre["total"],
+            )
+
         tot = svc.calc_bill_totals([i["line_total"] for i in cart], disc, fee, tendered, pm)
 
         st.markdown(
-            f"<div style='display:flex;justify-content:space-between'><span>Tạm tính</span><strong>{svc.money(tot['subtotal'])}</strong></div>"
-            f"<div style='display:flex;justify-content:space-between'><span>Giảm giá</span><span>-{svc.money(tot['discount'])}</span></div>"
-            f"<div style='display:flex;justify-content:space-between;margin:8px 0'><strong>Tổng thanh toán</strong>"
-            f"<span style='font-size:21px;font-weight:700;color:#B38A50'>{svc.money(tot['total'])}</span></div>",
+            f"<div style='display:flex;justify-content:space-between;font-size:14px;margin-top:8px'><span>Tạm tính</span><strong>{svc.money(tot['subtotal'])}</strong></div>"
+            f"<div style='display:flex;justify-content:space-between;font-size:14px;margin-top:4px'><span>Giảm giá</span><span>-{svc.money(tot['discount'])}</span></div>"
+            f"<div style='display:flex;justify-content:space-between;align-items:center;margin:10px 0'>"
+            f"<span style='font-size:16px;font-weight:700'>Tổng thanh toán</span>"
+            f"<span style='font-size:22px;font-weight:700;color:#B38A50'>{svc.money(tot['total'])}</span></div>",
             unsafe_allow_html=True,
         )
         if pm == "Tiền mặt" and tot["total"] > 0:
             if tot["shortfall"] > 0:
                 st.error(f"Còn thiếu {svc.money(tot['shortfall'])}")
             else:
-                st.caption(f"Tiền thừa: **{svc.money(tot['change_amount'])}**")
+                st.caption(f"Tiền thừa trả khách: **{svc.money(tot['change_amount'])}**")
 
         note = st.text_input("Ghi chú đơn", placeholder="Ghi chú chung cho hóa đơn...")
         if st.button(f"Thanh toán  {svc.money(tot['total'])}  →", type="primary", disabled=not cart or (pm == "Tiền mặt" and tot["shortfall"] > 0), use_container_width=True):
