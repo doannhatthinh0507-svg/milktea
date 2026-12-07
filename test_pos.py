@@ -139,3 +139,16 @@ def test_bank_qr_barcode_and_printable_receipt(sf, tmp_path):
     html_bill = svc.build_printable_receipt_html(order, cfg)
     assert order.order_code in html_bill and "window.print()" in html_bill and "0123456789" in html_bill
 
+
+def test_persistent_session_token_across_refresh_and_logout(sf):
+    admin = svc.authenticate(sf, "admin_qa", "Admin@123")
+    token = svc.create_session_token(sf, admin["id"], remember_me=True)
+
+    restored = svc.verify_session_token(sf, token)
+    assert restored is not None and restored["username"] == "admin_qa" and restored["role"] == "admin"
+
+    # Revoke on logout -> subsequent refresh must return None
+    svc.revoke_session_token(sf, token)
+    assert svc.verify_session_token(sf, token) is None
+
+
