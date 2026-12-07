@@ -319,21 +319,54 @@ def seed_initial_data(SessionFactory: sessionmaker) -> None:
                 db.add(p)
             db.flush()
 
-        if db.scalar(select(Inventory.id).limit(1)) is None:
-            ing = [
-                ("Trà đen", "gram", 5000.0, 1000.0),
-                ("Trà ô long", "gram", 4000.0, 1000.0),
-                ("Matcha", "gram", 2000.0, 500.0),
-                ("Sữa tươi", "ml", 20000.0, 5000.0),
-                ("Sữa đặc", "ml", 10000.0, 2000.0),
-                ("Đường", "ml", 15000.0, 3000.0),
-                ("Trân châu", "gram", 8000.0, 2000.0),
-                ("Thạch", "gram", 6000.0, 1500.0),
-                ("Ly", "cái", 500.0, 100.0),
-                ("Nắp", "cái", 500.0, 100.0),
-                ("Ống hút", "cái", 500.0, 100.0),
-            ]
-            db.add_all([Inventory(ingredient_name=n, unit=u, quantity=q, minimum_quantity=m) for n, u, q, m in ing])
+        ing_defaults = [
+            ("Trà đen", "gram", 5000.0, 1000.0),
+            ("Trà ô long", "gram", 4000.0, 1000.0),
+            ("Matcha", "gram", 2000.0, 500.0),
+            ("Bột Socola", "gram", 3000.0, 500.0),
+            ("Sữa tươi", "ml", 20000.0, 5000.0),
+            ("Sữa đặc", "ml", 10000.0, 2000.0),
+            ("Đường", "ml", 15000.0, 3000.0),
+            ("Syrup trái cây", "ml", 10000.0, 2000.0),
+            ("Kem cheese", "ml", 5000.0, 1000.0),
+            ("Trân châu", "gram", 8000.0, 2000.0),
+            ("Thạch", "gram", 6000.0, 1500.0),
+            ("Ly", "cái", 500.0, 100.0),
+            ("Nắp", "cái", 500.0, 100.0),
+            ("Ống hút", "cái", 500.0, 100.0),
+        ]
+        existing_ing = {i.ingredient_name: i for i in db.scalars(select(Inventory)).all()}
+        for n, u, q, m in ing_defaults:
+            if n not in existing_ing:
+                obj = Inventory(ingredient_name=n, unit=u, quantity=q, minimum_quantity=m)
+                db.add(obj)
+                db.flush()
+                existing_ing[n] = obj
+
+        if db.scalar(select(ProductRecipe.id).limit(1)) is None:
+            sku_recipes = {
+                "AT-TS01": [("Trà đen", 25.0), ("Sữa tươi", 150.0), ("Đường", 25.0), ("Trân châu", 50.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TS02": [("Trà đen", 20.0), ("Sữa tươi", 150.0), ("Syrup trái cây", 30.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TS03": [("Trà ô long", 25.0), ("Sữa tươi", 150.0), ("Sữa đặc", 20.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TS04": [("Trà đen", 25.0), ("Sữa tươi", 120.0), ("Sữa đặc", 30.0), ("Đường", 15.0), ("Trân châu", 30.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TS05": [("Trà đen", 25.0), ("Sữa tươi", 130.0), ("Sữa đặc", 25.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-MC01": [("Matcha", 15.0), ("Sữa tươi", 180.0), ("Sữa đặc", 20.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-DX01": [("Bột Socola", 35.0), ("Sữa tươi", 140.0), ("Sữa đặc", 30.0), ("Kem cheese", 30.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TT01": [("Trà ô long", 20.0), ("Syrup trái cây", 45.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TT02": [("Trà ô long", 20.0), ("Syrup trái cây", 40.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TT03": [("Trà ô long", 20.0), ("Syrup trái cây", 45.0), ("Đường", 20.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TT04": [("Trà đen", 20.0), ("Syrup trái cây", 45.0), ("Đường", 15.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+                "AT-TT05": [("Trà ô long", 20.0), ("Syrup trái cây", 35.0), ("Đường", 20.0), ("Ly", 1.0), ("Nắp", 1.0), ("Ống hút", 1.0)],
+            }
+            sku_map = {p.sku: p for p in db.scalars(select(Product)).all()}
+            for sku, items in sku_recipes.items():
+                prod = sku_map.get(sku)
+                if not prod:
+                    continue
+                for ing_name, req_qty in items:
+                    inv = existing_ing.get(ing_name)
+                    if inv:
+                        db.add(ProductRecipe(product_id=prod.id, inventory_id=inv.id, quantity_required=req_qty))
 
         defaults = {
             "store_name": "Atelier Tea – Milk Tea & More",
