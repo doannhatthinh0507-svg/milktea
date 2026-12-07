@@ -1,4 +1,5 @@
 """Atelier Tea POS — Main Entrypoint."""
+import inspect
 import sys
 from pathlib import Path
 from sqlalchemy import select
@@ -11,6 +12,8 @@ if str(BASE_DIR) not in sys.path:
 from models import LOGOS_DIR, Inventory, init_db, seed_initial_data
 import services as svc
 import ui_pages as ui
+
+_FULL = {"width": "stretch"} if "width" in inspect.signature(st.button).parameters else {"use_container_width": True}
 
 PAGE_HANDLERS = {
     "pos": ui.render_pos_page,
@@ -91,7 +94,7 @@ def main() -> None:
                 key=f"sb_{p}",
                 icon=NAV_ICONS.get(p),
                 type="primary" if p == current_page else "secondary",
-                **ui.FULL,
+                **_FULL,
             ):
                 st.session_state["active_page"] = p
                 st.query_params["page"] = p
@@ -99,7 +102,7 @@ def main() -> None:
 
         st.markdown(ui.BOTANICAL_SIDEBAR_SVG, unsafe_allow_html=True)
         st.markdown("<hr style='border:none;border-top:1px solid rgba(232,203,145,0.2);margin:6px 0'>", unsafe_allow_html=True)
-        if st.button("Đăng xuất", key="sb_logout", icon=":material/logout:", **ui.FULL):
+        if st.button("Đăng xuất", key="sb_logout", icon=":material/logout:", **_FULL):
             tok = st.session_state.get("session_token") or st.query_params.get("session")
             svc.revoke_session_token(SessionFactory, tok)
             st.query_params.clear()
@@ -121,7 +124,7 @@ def main() -> None:
             all_inv = db.scalars(select(Inventory).order_by(Inventory.id)).all()
         low_inv = [i for i in all_inv if i.quantity <= i.minimum_quantity]
         bell_lbl = f"Kho ({len(low_inv)})" if low_inv else "Kho"
-        with c_bell.popover(bell_lbl, icon=":material/notifications:", **ui.FULL):
+        with c_bell.popover(bell_lbl, icon=":material/notifications:", **_FULL):
             if low_inv:
                 st.markdown("**Cảnh báo tồn kho thấp**")
                 for item in low_inv:
