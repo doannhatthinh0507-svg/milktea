@@ -161,6 +161,10 @@ def has_any_admin(SessionFactory: sessionmaker) -> bool:
         return db.scalar(select(User.id).where(User.role == "admin").limit(1)) is not None
 
 
+DEMO_ADMIN_USER = "admin"
+DEMO_ADMIN_PASS = "Admin@123"
+
+
 def bootstrap_admin_from_env(SessionFactory: sessionmaker) -> bool:
     if has_any_admin(SessionFactory):
         return True
@@ -176,7 +180,16 @@ def bootstrap_admin_from_env(SessionFactory: sessionmaker) -> bool:
     if u and len(p) >= 6:
         create_user(SessionFactory, u, p, n, "", "admin")
         return True
+    if os.environ.get("MILKTEA_DISABLE_DEMO_BOOTSTRAP") != "1":
+        create_user(SessionFactory, DEMO_ADMIN_USER, DEMO_ADMIN_PASS, "Quản trị viên", "", "admin")
+        return True
     return False
+
+
+def has_demo_admin_ready(SessionFactory: sessionmaker) -> bool:
+    with SessionFactory() as db:
+        u = db.scalar(select(User).where(User.username == DEMO_ADMIN_USER))
+        return bool(u and u.is_active and u.role == "admin" and verify_password(DEMO_ADMIN_PASS, u.password_hash))
 
 
 def create_user(
