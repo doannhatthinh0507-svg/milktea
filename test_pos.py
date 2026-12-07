@@ -108,3 +108,34 @@ def test_order_pricing_inventory_deduction_pdf_and_analytics(sf, tmp_path):
     bundle2 = svc.get_dashboard_analytics(sf, admin, date.today(), date.today())
     assert bundle2["kpis"]["today_revenue"] == 0
     assert bundle2["kpis"]["total_cancelled"] == 1
+
+
+def test_bank_qr_barcode_and_printable_receipt(sf, tmp_path):
+    admin = svc.authenticate(sf, "admin_qa", "Admin@123")
+    staff = svc.authenticate(sf, "staff_qa", "Staff@123")
+
+    with pytest.raises(svc.PermissionDeniedError):
+        svc.update_store_settings(sf, staff, {"account_number": "9999999"})
+
+    svc.update_store_settings(sf, admin, {"bank_name": "Vietcombank", "bank_bin": "970436", "account_number": "0123456789"})
+    cfg = svc.get_store_settings(sf)
+    assert cfg["account_number"] == "0123456789"
+
+    payload = svc.build_vietqr_payload(cfg["bank_bin"], cfg["account_number"], 55000, "ATELIER TEA")
+    assert "0123456789" in payload and "55000" in payload
+    assert svc.generate_qr_data_uri(payload).startswith("data:image/svg+xml;base64,")
+    assert svc.generate_barcode_data_uri("AT-20261207-00001").startswith("data:image/svg+xml;base64,")
+
+    with sf() as db:
+        prod = db.scalar(select(Product).where(Product.sku == "AT-TS01"))
+    order = svc.create_order(
+        sf, staff,
+        [{"product_id": prod.id, "product_name": prod.name, "size_name": "M", "sugar_level": "70%", "ice_level": "Ít đá", "topping_ids": [], "quantity": 1}],
+        payment_method="Chuyển khoản",
+        idempotency_key="qr-transfer-01",
+    )
+    pdf = svc.generate_receipt_pdf(order, store_settings=cfg, out_dir=tmp_path)
+    assert pdf.exists() and pdf.stat().st_size > 2000
+    html_bill = svc.build_printable_receipt_html(order, cfg)
+    assert order.order_code in html_bill and "window.print()" in html_bill and "0123456789" in html_bill
+
