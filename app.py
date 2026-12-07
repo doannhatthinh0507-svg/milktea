@@ -54,7 +54,7 @@ def main() -> None:
     with st.sidebar:
         logo_navy = LOGOS_DIR / "logo_navy.png"
         if logo_navy.exists():
-            st.image(str(logo_navy), width="stretch")
+            st.image(str(logo_navy), use_container_width=True)
         st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
         for p in pages:
             if st.button(svc.PAGE_LABELS[p], key=f"sb_{p}", type="primary" if p == current_page else "secondary", use_container_width=True):
