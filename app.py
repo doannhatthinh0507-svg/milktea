@@ -2,12 +2,19 @@
 import inspect
 import sys
 from pathlib import Path
+from PIL import Image
 from sqlalchemy import select
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
+
+try:
+    from assets_bundle import ensure_extracted_assets
+    ensure_extracted_assets(BASE_DIR)
+except Exception:
+    pass
 
 from models import LOGOS_DIR, Inventory, init_db, seed_initial_data
 import services as svc
@@ -35,9 +42,11 @@ NAV_ICONS = {
 
 
 def main() -> None:
+    icon_file = LOGOS_DIR / "logo_icon.png"
+    page_icon = Image.open(icon_file) if icon_file.exists() else "🍃"
     st.set_page_config(
         page_title="Atelier Tea – Milk Tea & More",
-        page_icon=str(LOGOS_DIR / "logo_icon.png") if (LOGOS_DIR / "logo_icon.png").exists() else None,
+        page_icon=page_icon,
         layout="wide",
         initial_sidebar_state="expanded",
     )
