@@ -42,6 +42,7 @@ def main() -> None:
     SessionFactory = init_db()
     seed_initial_data(SessionFactory)
 
+    # Restore authenticated session seamlessly across F5 page refreshes
     session_user = st.session_state.get("user")
     if session_user:
         try:
@@ -52,21 +53,35 @@ def main() -> None:
             session_user = None
 
     if not session_user:
+        qp_token = st.query_params.get("session")
+        if qp_token:
+            restored = svc.verify_session_token(SessionFactory, qp_token)
+            if restored:
+                session_user = restored
+                st.session_state["user"] = restored
+                st.session_state["session_token"] = qp_token
+            else:
+                st.query_params.pop("session", None)
+
+    if not session_user:
         ui.render_login_page(SessionFactory)
         return
 
     pages = svc.allowed_pages(session_user["role"])
+    qp_page = st.query_params.get("page")
     if st.session_state.get("active_page") not in pages:
-        st.session_state["active_page"] = pages[0]
+        st.session_state["active_page"] = qp_page if qp_page in pages else pages[0]
     current_page = st.session_state["active_page"]
+    if st.query_params.get("page") != current_page:
+        st.query_params["page"] = current_page
 
-    # Sidebar matching Atelier Tea navy concept
+    # Compact Navy Sidebar
     with st.sidebar:
         st.markdown(
-            f"<div style='text-align:center;padding:8px 0 18px 0'>"
+            f"<div style='text-align:center;padding:4px 0 14px 0'>"
             f"{ui.LEAF_SVG}"
-            f"<div style='font-family:Playfair Display,Georgia,serif;font-size:24px;font-weight:700;color:#E8CB91;margin-top:4px;line-height:1.1'>Atelier Tea</div>"
-            f"<div style='font-size:9px;letter-spacing:2.2px;color:#C7B69B;margin-top:3px'>MILK TEA & MORE</div>"
+            f"<div style='font-family:Playfair Display,Georgia,serif;font-size:22px;font-weight:700;color:#E8CB91;margin-top:2px;line-height:1.1'>Atelier Tea</div>"
+            f"<div style='font-size:8.5px;letter-spacing:2px;color:#C7B69B;margin-top:2px'>MILK TEA & MORE</div>"
             f"</div>",
             unsafe_allow_html=True,
         )
@@ -79,60 +94,47 @@ def main() -> None:
                 use_container_width=True,
             ):
                 st.session_state["active_page"] = p
+                st.query_params["page"] = p
                 st.rerun()
 
         st.markdown(ui.BOTANICAL_SIDEBAR_SVG, unsafe_allow_html=True)
-        st.markdown("<hr style='border:none;border-top:1px solid rgba(232,203,145,0.2);margin:8px 0'>", unsafe_allow_html=True)
+        st.markdown("<hr style='border:none;border-top:1px solid rgba(232,203,145,0.2);margin:6px 0'>", unsafe_allow_html=True)
         st.caption(f"{session_user['full_name']} ({svc.ROLE_LABELS[session_user['role']]})")
         if st.button("Đăng xuất", key="sb_logout", icon=":material/logout:", use_container_width=True):
+            tok = st.session_state.get("session_token") or st.query_params.get("session")
+            svc.revoke_session_token(SessionFactory, tok)
+            st.query_params.clear()
             st.session_state.clear()
             st.rerun()
 
-    # Top Header Bar matching Atelier Tea concept
-    with st.container(border=True):
-        hl, hc, hr = st.columns([2.9, 1.3, 1.8], vertical_alignment="center")
-        with hl:
-            top_tabs = [p for p in ["pos", "orders", "revenue", "products"] if p in pages]
-            if top_tabs:
-                tcols = st.columns(len(top_tabs), gap="small")
-                for i, p in enumerate(top_tabs):
-                    if tcols[i].button(
-                        svc.PAGE_LABELS[p],
-                        key=f"tp_{p}",
-                        type="primary" if p == current_page else "secondary",
-                        use_container_width=True,
-                    ):
-                        st.session_state["active_page"] = p
-                        st.rerun()
-
-        with hc:
-            st.markdown(
-                f"<div style='text-align:center;line-height:1.1'>"
-                f"{ui.LEAF_SVG}"
-                f"<div style='font-family:Playfair Display,Georgia,serif;font-size:19px;font-weight:700;color:#142B46'>Atelier Tea</div>"
-                f"<div style='font-size:8px;letter-spacing:2px;color:#B38A50;font-weight:600'>MILK TEA & MORE</div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-
-        with hr:
-            c_bell, c_user = st.columns([0.8, 2.2], vertical_alignment="center")
-            with SessionFactory() as db:
-                low_inv = [i for i in db.scalars(select(Inventory)).all() if i.quantity <= i.minimum_quantity]
-            with c_bell.popover(str(len(low_inv)), icon=":material/notifications:", use_container_width=True):
-                if low_inv:
-                    st.markdown("**Cảnh báo tồn kho thấp**")
-                    for item in low_inv:
-                        st.warning(f"{item.ingredient_name}: còn {item.quantity:g} {item.unit}")
-                else:
-                    st.success("Kho nguyên liệu ổn định.")
-            init = "".join(w[0].upper() for w in session_user["full_name"].split()[:2]) or "AT"
-            c_user.markdown(
-                f"<div class='avatar-chip'><div class='avatar-circle'>{init}</div>"
-                f"<div><div style='font-size:13px;font-weight:600;white-space:nowrap'>{session_user['full_name']}</div>"
-                f"<div style='font-size:11px;color:#81796D'>{svc.ROLE_LABELS[session_user['role']]}</div></div></div>",
-                unsafe_allow_html=True,
-            )
+    # Slim single-line utility header (no redundant boxed nav buttons)
+    h_left, h_right = st.columns([3.5, 1.8], vertical_alignment="center")
+    h_left.markdown(
+        f"<div style='display:flex;align-items:baseline;gap:12px'>"
+        f"<span style='font-family:Playfair Display,Georgia,serif;font-size:24px;font-weight:700;color:#142B46'>{svc.PAGE_LABELS[current_page]}</span>"
+        f"<span style='font-size:12px;color:#B38A50;letter-spacing:1.2px;font-weight:600'>ATELIER TEA · MILK TEA & MORE</span>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    with h_right:
+        c_bell, c_user = st.columns([0.65, 1.85], vertical_alignment="center")
+        with SessionFactory() as db:
+            low_inv = [i for i in db.scalars(select(Inventory)).all() if i.quantity <= i.minimum_quantity]
+        with c_bell.popover(str(len(low_inv)), icon=":material/notifications:", use_container_width=True):
+            if low_inv:
+                st.markdown("**Cảnh báo tồn kho thấp**")
+                for item in low_inv:
+                    st.warning(f"{item.ingredient_name}: còn {item.quantity:g} {item.unit}")
+            else:
+                st.success("Kho nguyên liệu ổn định.")
+        init = "".join(w[0].upper() for w in session_user["full_name"].split()[:2]) or "AT"
+        c_user.markdown(
+            f"<div class='avatar-chip'><div class='avatar-circle'>{init}</div>"
+            f"<div><div style='font-size:13px;font-weight:600;white-space:nowrap'>{session_user['full_name']}</div>"
+            f"<div style='font-size:11px;color:#81796D'>{svc.ROLE_LABELS[session_user['role']]}</div></div></div>",
+            unsafe_allow_html=True,
+        )
+    st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:4px 0 12px 0'>", unsafe_allow_html=True)
 
     if not svc.can_access(session_user["role"], current_page):
         st.error("Bạn không có quyền truy cập trang này.")
