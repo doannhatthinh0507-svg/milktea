@@ -234,6 +234,11 @@ class AuditLog(Base):
 
 
 def init_db(engine=None) -> sessionmaker:
+    try:
+        from assets_bundle import ensure_extracted_assets
+        ensure_extracted_assets(BASE_DIR)
+    except ImportError:
+        pass
     RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     eng = engine or build_engine()
