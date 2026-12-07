@@ -91,7 +91,7 @@ def main() -> None:
                 key=f"sb_{p}",
                 icon=NAV_ICONS.get(p),
                 type="primary" if p == current_page else "secondary",
-                use_container_width=True,
+                **ui.FULL,
             ):
                 st.session_state["active_page"] = p
                 st.query_params["page"] = p
@@ -99,42 +99,48 @@ def main() -> None:
 
         st.markdown(ui.BOTANICAL_SIDEBAR_SVG, unsafe_allow_html=True)
         st.markdown("<hr style='border:none;border-top:1px solid rgba(232,203,145,0.2);margin:6px 0'>", unsafe_allow_html=True)
-        st.caption(f"{session_user['full_name']} ({svc.ROLE_LABELS[session_user['role']]})")
-        if st.button("Đăng xuất", key="sb_logout", icon=":material/logout:", use_container_width=True):
+        if st.button("Đăng xuất", key="sb_logout", icon=":material/logout:", **ui.FULL):
             tok = st.session_state.get("session_token") or st.query_params.get("session")
             svc.revoke_session_token(SessionFactory, tok)
             st.query_params.clear()
             st.session_state.clear()
             st.rerun()
 
-    # Slim single-line utility header (no redundant boxed nav buttons)
-    h_left, h_right = st.columns([3.5, 1.8], vertical_alignment="center")
+    # Slim single-line utility header
+    h_left, h_right = st.columns([3.1, 2.2], vertical_alignment="center")
     h_left.markdown(
-        f"<div style='display:flex;align-items:baseline;gap:12px'>"
-        f"<span style='font-family:Playfair Display,Georgia,serif;font-size:24px;font-weight:700;color:#142B46'>{svc.PAGE_LABELS[current_page]}</span>"
-        f"<span style='font-size:12px;color:#B38A50;letter-spacing:1.2px;font-weight:600'>ATELIER TEA · MILK TEA & MORE</span>"
+        f"<div style='display:flex;align-items:baseline;gap:12px;white-space:nowrap'>"
+        f"<span style='font-family:Playfair Display,Georgia,serif;font-size:24px;font-weight:700;color:#142B46;white-space:nowrap'>{svc.PAGE_LABELS[current_page]}</span>"
+        f"<span style='font-size:12px;color:#B38A50;letter-spacing:1.2px;font-weight:600;white-space:nowrap'>ATELIER TEA · MILK TEA & MORE</span>"
         f"</div>",
         unsafe_allow_html=True,
     )
     with h_right:
-        c_bell, c_user = st.columns([0.65, 1.85], vertical_alignment="center")
+        c_bell, c_user = st.columns([1.1, 1.9], vertical_alignment="center")
         with SessionFactory() as db:
-            low_inv = [i for i in db.scalars(select(Inventory)).all() if i.quantity <= i.minimum_quantity]
-        with c_bell.popover(str(len(low_inv)), icon=":material/notifications:", use_container_width=True):
+            all_inv = db.scalars(select(Inventory).order_by(Inventory.id)).all()
+        low_inv = [i for i in all_inv if i.quantity <= i.minimum_quantity]
+        bell_lbl = f"Kho ({len(low_inv)})" if low_inv else "Kho"
+        with c_bell.popover(bell_lbl, icon=":material/notifications:", **ui.FULL):
             if low_inv:
                 st.markdown("**Cảnh báo tồn kho thấp**")
                 for item in low_inv:
                     st.warning(f"{item.ingredient_name}: còn {item.quantity:g} {item.unit}")
             else:
                 st.success("Kho nguyên liệu ổn định.")
+            if all_inv:
+                st.markdown("**Tồn kho hiện tại**")
+                top_watch = sorted(all_inv, key=lambda x: x.quantity / max(1.0, x.minimum_quantity))[:8]
+                for item in top_watch:
+                    st.caption(f"• {item.ingredient_name}: **{item.quantity:g} {item.unit}**")
         init = "".join(w[0].upper() for w in session_user["full_name"].split()[:2]) or "AT"
         c_user.markdown(
             f"<div class='avatar-chip'><div class='avatar-circle'>{init}</div>"
             f"<div><div style='font-size:13px;font-weight:600;white-space:nowrap'>{session_user['full_name']}</div>"
-            f"<div style='font-size:11px;color:#81796D'>{svc.ROLE_LABELS[session_user['role']]}</div></div></div>",
+            f"<div style='font-size:11px;color:#81796D;white-space:nowrap'>{svc.ROLE_LABELS[session_user['role']]}</div></div></div>",
             unsafe_allow_html=True,
         )
-    st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:4px 0 12px 0'>", unsafe_allow_html=True)
+    st.markdown("<hr style='border:none;border-top:1px solid #E7E1D7;margin:4px 0 10px 0'>", unsafe_allow_html=True)
 
     if not svc.can_access(session_user["role"], current_page):
         st.error("Bạn không có quyền truy cập trang này.")
