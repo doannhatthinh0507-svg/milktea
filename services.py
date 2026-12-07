@@ -53,6 +53,7 @@ from models import (
     StoreSetting,
     Topping,
     User,
+    UserSession,
     now_vn,
 )
 
@@ -216,6 +217,50 @@ def authenticate(SessionFactory: sessionmaker, username: str, password: str) -> 
         db.add(AuditLog(user_id=u.id, action="LOGIN", entity_type="user", entity_id=str(u.id), description=f"Đăng nhập {u.username}"))
         db.commit()
         return {"id": u.id, "username": u.username, "full_name": u.full_name, "phone": u.phone, "role": u.role}
+
+
+def create_session_token(SessionFactory: sessionmaker, user_id: int, remember_me: bool = True) -> str:
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    ttl = timedelta(days=7) if remember_me else timedelta(hours=12)
+    expires_at = now_vn() + ttl
+    with SessionFactory() as db:
+        db.add(UserSession(token_hash=token_hash, user_id=user_id, expires_at=expires_at))
+        db.commit()
+    return raw_token
+
+
+def verify_session_token(SessionFactory: sessionmaker, raw_token: str | None) -> dict | None:
+    if not raw_token or len(raw_token) < 16:
+        return None
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    cur_vn = now_vn()
+    with SessionFactory() as db:
+        sess = db.scalar(select(UserSession).where(UserSession.token_hash == token_hash))
+        if not sess:
+            return None
+        exp = sess.expires_at
+        if exp.tzinfo is not None:
+            exp = exp.astimezone(cur_vn.tzinfo)
+        if exp.replace(tzinfo=None) <= cur_vn.replace(tzinfo=None):
+            db.delete(sess)
+            db.commit()
+            return None
+        u = db.get(User, sess.user_id)
+        if not u or not u.is_active:
+            return None
+        return {"id": u.id, "username": u.username, "full_name": u.full_name, "phone": u.phone, "role": u.role}
+
+
+def revoke_session_token(SessionFactory: sessionmaker, raw_token: str | None) -> None:
+    if not raw_token:
+        return
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    with SessionFactory() as db:
+        sess = db.scalar(select(UserSession).where(UserSession.token_hash == token_hash))
+        if sess:
+            db.delete(sess)
+            db.commit()
 
 
 def require_authenticated(SessionFactory: sessionmaker, user: dict | None) -> dict:
