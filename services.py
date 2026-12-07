@@ -1,0 +1,645 @@
+"""Business Logic Layer for Atelier Tea POS."""
+from datetime import datetime, timedelta
+import hashlib
+import hmac
+from io import BytesIO
+import os
+from pathlib import Path
+import secrets
+import shutil
+import sqlite3
+import time
+
+try:
+    from argon2 import PasswordHasher
+    _ph = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
+except ImportError:
+    _ph = None
+
+import pandas as pd
+from PIL import Image, UnidentifiedImageError
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
+from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker, selectinload
+import streamlit as st
+
+from models import (
+    ASSETS_DIR,
+    BACKUP_DIR,
+    BASE_DIR,
+    DEFAULT_SQLITE_PATH,
+    FONTS_DIR,
+    LOGOS_DIR,
+    PRODUCTS_DIR,
+    RECEIPTS_DIR,
+    AuditLog,
+    Category,
+    Inventory,
+    InventoryTransaction,
+    Order,
+    OrderItem,
+    OrderItemTopping,
+    Product,
+    ProductRecipe,
+    ProductSize,
+    Topping,
+    User,
+    now_vn,
+)
+
+STORE_NAME = "Atelier Tea – Milk Tea & More"
+STORE_ADDRESS = "123 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh"
+STORE_PHONE = "0901 234 567"
+
+SUGAR_LEVELS = ["0%", "30%", "50%", "70%", "100%"]
+ICE_LEVELS = ["Không đá", "Ít đá", "Bình thường", "Nhiều đá"]
+ORDER_TYPES = ["Tại quầy", "Mang đi", "Giao hàng"]
+PAYMENT_METHODS = ["Tiền mặt", "Chuyển khoản", "Thẻ"]
+ROLE_LABELS = {"admin": "Admin", "staff": "Nhân viên"}
+
+PAGE_PERMISSIONS = {
+    "pos": {"admin", "staff"},
+    "orders": {"admin", "staff"},
+    "revenue": {"admin"},
+    "products": {"admin"},
+    "inventory": {"admin"},
+    "employees": {"admin"},
+}
+PAGE_LABELS = {
+    "pos": "Bán hàng",
+    "orders": "Hóa đơn",
+    "revenue": "Doanh thu",
+    "products": "Sản phẩm",
+    "inventory": "Tồn kho",
+    "employees": "Nhân viên",
+}
+
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+MAX_LOGIN_ATTEMPTS = 5
+LOCKOUT_SECONDS = 300
+_FONTS_REGISTERED = False
+
+
+class PermissionDeniedError(PermissionError):
+    pass
+
+
+def money(amount: int) -> str:
+    return f"{int(amount):,}".replace(",", ".") + "đ"
+
+
+def hash_password(password: str) -> str:
+    if not password or len(password) < 6:
+        raise ValueError("Mật khẩu phải có ít nhất 6 ký tự.")
+    if _ph is not None:
+        return _ph.hash(password)
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000)
+    return f"pbkdf2${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    if stored_hash.startswith("pbkdf2$"):
+        try:
+            _, salt, expected = stored_hash.split("$", 2)
+        except ValueError:
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000)
+        return hmac.compare_digest(dk.hex(), expected)
+    if _ph is None:
+        return False
+    try:
+        return _ph.verify(stored_hash, password)
+    except Exception:
+        return False
+
+
+def check_login_rate_limit(username: str) -> None:
+    key = username.strip().lower()
+    now = time.time()
+    recent = [t for t in _LOGIN_FAILURES.get(key, []) if now - t < LOCKOUT_SECONDS]
+    _LOGIN_FAILURES[key] = recent
+    if len(recent) >= MAX_LOGIN_ATTEMPTS:
+        raise ValueError("Đăng nhập sai quá 5 lần. Vui lòng thử lại sau 5 phút.")
+
+
+def record_login_failure(username: str) -> None:
+    key = username.strip().lower()
+    _LOGIN_FAILURES.setdefault(key, []).append(time.time())
+
+
+def clear_login_failures(username: str) -> None:
+    _LOGIN_FAILURES.pop(username.strip().lower(), None)
+
+
+def has_any_admin(SessionFactory: sessionmaker) -> bool:
+    with SessionFactory() as db:
+        return db.scalar(select(User.id).where(User.role == "admin").limit(1)) is not None
+
+
+def bootstrap_admin_from_env(SessionFactory: sessionmaker) -> bool:
+    if has_any_admin(SessionFactory):
+        return True
+    u = os.environ.get("MILKTEA_ADMIN_USER", "").strip()
+    p = os.environ.get("MILKTEA_ADMIN_PASSWORD", "")
+    n = os.environ.get("MILKTEA_ADMIN_NAME", "Quản trị viên").strip()
+    if not u or not p:
+        try:
+            u = str(st.secrets.get("MILKTEA_ADMIN_USER", "")).strip()
+            p = str(st.secrets.get("MILKTEA_ADMIN_PASSWORD", ""))
+        except Exception:
+            pass
+    if u and len(p) >= 6:
+        create_user(SessionFactory, u, p, n, "", "admin")
+        return True
+    return False
+
+
+def create_user(
+    SessionFactory: sessionmaker,
+    username: str,
+    password: str,
+    full_name: str,
+    phone: str = "",
+    role: str = "staff",
+    actor: dict | None = None,
+) -> int:
+    uname, fname = username.strip(), full_name.strip()
+    if len(uname) < 3 or not fname:
+        raise ValueError("Tên đăng nhập (>=3 ký tự) và họ tên không được để trống.")
+    if role not in ("admin", "staff"):
+        raise ValueError("Vai trò không hợp lệ.")
+    with SessionFactory() as db:
+        if db.scalar(select(User.id).where(User.username == uname)):
+            raise ValueError(f"Tên đăng nhập '{uname}' đã tồn tại.")
+        u = User(
+            username=uname,
+            password_hash=hash_password(password),
+            full_name=fname,
+            phone=phone.strip(),
+            role=role,
+            is_active=True,
+        )
+        db.add(u)
+        db.flush()
+        db.add(
+            AuditLog(
+                user_id=actor["id"] if actor else u.id,
+                action="CREATE_USER",
+                entity_type="user",
+                entity_id=str(u.id),
+                description=f"Tạo tài khoản {uname} ({role})",
+            )
+        )
+        db.commit()
+        return u.id
+
+
+def authenticate(SessionFactory: sessionmaker, username: str, password: str) -> dict | None:
+    uname = username.strip()
+    check_login_rate_limit(uname)
+    with SessionFactory() as db:
+        u = db.scalar(select(User).where(User.username == uname))
+        if not u or not u.is_active or not verify_password(password, u.password_hash):
+            record_login_failure(uname)
+            return None
+        clear_login_failures(uname)
+        db.add(AuditLog(user_id=u.id, action="LOGIN", entity_type="user", entity_id=str(u.id), description=f"Đăng nhập {u.username}"))
+        db.commit()
+        return {"id": u.id, "username": u.username, "full_name": u.full_name, "phone": u.phone, "role": u.role}
+
+
+def require_authenticated(SessionFactory: sessionmaker, user: dict | None) -> dict:
+    if not user or not user.get("id"):
+        raise PermissionDeniedError("Phiên đăng nhập không hợp lệ.")
+    with SessionFactory() as db:
+        u = db.get(User, user["id"])
+        if not u or not u.is_active:
+            raise PermissionDeniedError("Tài khoản đã bị khóa hoặc không tồn tại.")
+        return {"id": u.id, "username": u.username, "full_name": u.full_name, "phone": u.phone, "role": u.role}
+
+
+def require_admin(SessionFactory: sessionmaker, user: dict | None) -> dict:
+    fresh = require_authenticated(SessionFactory, user)
+    if fresh["role"] != "admin":
+        raise PermissionDeniedError("Chỉ Quản trị viên (Admin) mới có quyền thực hiện thao tác này.")
+    return fresh
+
+
+def can_access(role: str, page: str) -> bool:
+    return role in PAGE_PERMISSIONS.get(page, set())
+
+
+def allowed_pages(role: str) -> list[str]:
+    return [p for p, roles in PAGE_PERMISSIONS.items() if role in roles]
+
+
+def log_audit(SessionFactory: sessionmaker, user_id: int | None, action: str, entity_type: str, entity_id: str, description: str) -> None:
+    with SessionFactory() as db:
+        db.add(AuditLog(user_id=user_id, action=action, entity_type=entity_type, entity_id=str(entity_id), description=description))
+        db.commit()
+
+
+def save_uploaded_image(filename: str, raw_bytes: bytes) -> str:
+    if not filename or "." not in filename or filename.rsplit(".", 1)[-1].lower() not in {"png", "jpg", "jpeg", "webp"}:
+        raise ValueError("Chỉ chấp nhận ảnh PNG, JPG, JPEG hoặc WEBP.")
+    if len(raw_bytes) > 2 * 1024 * 1024:
+        raise ValueError("Dung lượng ảnh tối đa 2 MB.")
+    try:
+        with Image.open(BytesIO(raw_bytes)) as img:
+            rgb = img.convert("RGB")
+            w, h = rgb.size
+            s = min(w, h)
+            cropped = rgb.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize((600, 600), Image.Resampling.LANCZOS)
+            PRODUCTS_DIR.mkdir(parents=True, exist_ok=True)
+            out_name = f"prod_{secrets.token_hex(6)}.png"
+            cropped.save(PRODUCTS_DIR / out_name, format="PNG", optimize=True)
+            return f"assets/products/{out_name}"
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("Tệp tải lên không phải hình ảnh hợp lệ.") from exc
+
+
+def resolve_image(rel_path: str | None) -> str:
+    if rel_path:
+        p = BASE_DIR / rel_path
+        if p.exists() and p.is_file():
+            return str(p)
+    fallback = ASSETS_DIR / "default_product.png"
+    return str(fallback) if fallback.exists() else ""
+
+
+def calc_bill_totals(line_totals: list[int], discount: int = 0, delivery_fee: int = 0, amount_tendered: int = 0, payment_method: str = "Tiền mặt") -> dict:
+    subtotal = sum(int(x) for x in line_totals)
+    disc = max(0, int(discount or 0))
+    fee = max(0, int(delivery_fee or 0))
+    if disc > subtotal + fee:
+        disc = subtotal + fee
+    total = max(0, subtotal - disc + fee)
+    tendered = total if payment_method != "Tiền mặt" else max(0, int(amount_tendered or 0))
+    return {
+        "subtotal": subtotal,
+        "discount": disc,
+        "delivery_fee": fee,
+        "total": total,
+        "amount_tendered": tendered,
+        "change_amount": max(0, tendered - total),
+        "shortfall": max(0, total - tendered),
+    }
+
+
+def _next_order_code(db) -> str:
+    today_str = now_vn().strftime("%Y%m%d")
+    prefix = f"AT-{today_str}-"
+    count_today = db.scalar(select(func.count(Order.id)).where(Order.order_code.like(f"{prefix}%"))) or 0
+    seq = count_today + 1
+    while db.scalar(select(Order.id).where(Order.order_code == f"{prefix}{seq:05d}")):
+        seq += 1
+    return f"{prefix}{seq:05d}"
+
+
+def create_order(
+    SessionFactory: sessionmaker,
+    user: dict,
+    cart: list[dict],
+    order_type: str = "Tại quầy",
+    payment_method: str = "Tiền mặt",
+    amount_tendered: int = 0,
+    discount: int = 0,
+    delivery_fee: int = 0,
+    customer_name: str = "Khách lẻ",
+    note: str = "",
+    idempotency_key: str | None = None,
+) -> Order:
+    fresh = require_authenticated(SessionFactory, user)
+    if not cart:
+        raise ValueError("Giỏ hàng đang trống.")
+    if order_type not in ORDER_TYPES:
+        raise ValueError("Loại đơn hàng không hợp lệ.")
+    if payment_method not in PAYMENT_METHODS:
+        raise ValueError("Phương thức thanh toán không hợp lệ.")
+
+    idem = idempotency_key or secrets.token_hex(12)
+
+    with SessionFactory() as db:
+        existing = db.scalar(
+            select(Order)
+            .options(selectinload(Order.items).selectinload(OrderItem.toppings))
+            .where(Order.idempotency_key == idem)
+        )
+        if existing:
+            return existing
+
+        computed_items = []
+        for raw in cart:
+            prod = db.scalar(select(Product).options(selectinload(Product.sizes), selectinload(Product.recipes)).where(Product.id == raw["product_id"]))
+            if not prod or not prod.is_active:
+                raise ValueError(f"Sản phẩm '{raw.get('product_name', '')}' hiện ngừng kinh doanh.")
+
+            size_obj = next((s for s in prod.sizes if s.size_name == raw["size_name"]), None)
+            size_extra = int(size_obj.additional_price) if size_obj else 0
+
+            top_ids = raw.get("topping_ids", [])
+            top_snaps = []
+            if top_ids:
+                tops = db.scalars(select(Topping).where(Topping.id.in_(top_ids))).all()
+                if len(tops) != len(set(top_ids)):
+                    raise ValueError("Có topping không tồn tại.")
+                for t in tops:
+                    if not t.is_active:
+                        raise ValueError(f"Topping '{t.name}' hiện tạm hết.")
+                    top_snaps.append((t.id, t.name, int(t.price)))
+
+            top_total = sum(p for _, _, p in top_snaps)
+            qty = int(raw["quantity"])
+            if qty <= 0:
+                raise ValueError("Số lượng phải lớn hơn 0.")
+            unit_price = int(prod.base_price) + size_extra + top_total
+            line_total = unit_price * qty
+
+            computed_items.append({
+                "product": prod,
+                "size_name": raw["size_name"],
+                "size_extra": size_extra,
+                "sugar_level": raw.get("sugar_level", "70%"),
+                "ice_level": raw.get("ice_level", "Bình thường"),
+                "quantity": qty,
+                "topping_total": top_total,
+                "line_total": line_total,
+                "top_snaps": top_snaps,
+            })
+
+        totals = calc_bill_totals(
+            [i["line_total"] for i in computed_items],
+            discount=discount,
+            delivery_fee=delivery_fee if order_type == "Giao hàng" else 0,
+            amount_tendered=amount_tendered,
+            payment_method=payment_method,
+        )
+        if payment_method == "Tiền mặt" and totals["shortfall"] > 0:
+            raise ValueError("Số tiền khách đưa nhỏ hơn tổng thanh toán.")
+
+        order_code = _next_order_code(db)
+        order = Order(
+            order_code=order_code,
+            idempotency_key=idem,
+            customer_name=customer_name.strip() or "Khách lẻ",
+            staff_id=fresh["id"],
+            staff_name_snapshot=fresh["full_name"],
+            order_type=order_type,
+            subtotal=totals["subtotal"],
+            discount=totals["discount"],
+            delivery_fee=totals["delivery_fee"],
+            total=totals["total"],
+            payment_method=payment_method,
+            payment_status="Đã thanh toán",
+            order_status="Hoàn thành",
+            note=note.strip(),
+        )
+        db.add(order)
+        db.flush()
+
+        for it in computed_items:
+            prod = it["product"]
+            oi = OrderItem(
+                order_id=order.id,
+                product_id=prod.id,
+                product_name_snapshot=prod.name,
+                size_name=it["size_name"],
+                base_price_snapshot=int(prod.base_price),
+                cost_price_snapshot=int(prod.cost_price),
+                size_extra_snapshot=it["size_extra"],
+                quantity=it["quantity"],
+                sugar_level=it["sugar_level"],
+                ice_level=it["ice_level"],
+                topping_total=it["topping_total"],
+                line_total=it["line_total"],
+            )
+            db.add(oi)
+            db.flush()
+            for tid, tname, tprice in it["top_snaps"]:
+                db.add(OrderItemTopping(order_item_id=oi.id, topping_id=tid, topping_name_snapshot=tname, topping_price_snapshot=tprice))
+
+            # Auto-deduct inventory ONLY when product_recipes are configured for this product
+            for rec in prod.recipes:
+                inv = db.get(Inventory, rec.inventory_id)
+                if inv:
+                    deduct = float(rec.quantity_required) * it["quantity"]
+                    inv.quantity = max(0.0, float(inv.quantity) - deduct)
+                    db.add(
+                        InventoryTransaction(
+                            inventory_id=inv.id,
+                            transaction_type="AUTO_SALE",
+                            quantity=-deduct,
+                            reference_order_id=order.id,
+                            note=f"Bán {it['quantity']}x {prod.name} ({order_code})",
+                            created_by=fresh["full_name"],
+                        )
+                    )
+
+        db.add(
+            AuditLog(
+                user_id=fresh["id"],
+                action="CREATE_ORDER",
+                entity_type="order",
+                entity_id=str(order.id),
+                description=f"Tạo hóa đơn {order_code} tổng {money(totals['total'])}",
+            )
+        )
+        db.commit()
+        return db.scalar(
+            select(Order).options(selectinload(Order.items).selectinload(OrderItem.toppings)).where(Order.id == order.id)
+        )
+
+
+def cancel_order(SessionFactory: sessionmaker, order_id: int, reason: str, user: dict) -> None:
+    admin = require_admin(SessionFactory, user)
+    if not reason.strip():
+        raise ValueError("Vui lòng nhập lý do hủy hóa đơn.")
+    with SessionFactory() as db:
+        order = db.get(Order, order_id)
+        if not order:
+            raise ValueError("Không tìm thấy hóa đơn.")
+        if order.order_status == "Đã hủy":
+            raise ValueError("Hóa đơn này đã bị hủy trước đó.")
+        order.order_status = "Đã hủy"
+        order.payment_status = "Đã hoàn tiền"
+        order.cancel_reason = reason.strip()
+        order.cancelled_by = admin["full_name"]
+        order.cancelled_at = now_vn()
+        db.add(
+            AuditLog(
+                user_id=admin["id"],
+                action="CANCEL_ORDER",
+                entity_type="order",
+                entity_id=str(order.id),
+                description=f"Hủy hóa đơn {order.order_code}: {reason.strip()}",
+            )
+        )
+        db.commit()
+
+
+def generate_receipt_pdf(order: Order, amount_tendered: int | None = None, out_dir: Path | None = None) -> Path:
+    global _FONTS_REGISTERED
+    if not _FONTS_REGISTERED:
+        reg = FONTS_DIR / "DejaVuSans.ttf"
+        bold = FONTS_DIR / "DejaVuSans-Bold.ttf"
+        if reg.exists() and bold.exists():
+            pdfmetrics.registerFont(TTFont("AT_Reg", str(reg)))
+            pdfmetrics.registerFont(TTFont("AT_Bold", str(bold)))
+            _FONTS_REGISTERED = True
+
+    f_reg = "AT_Reg" if _FONTS_REGISTERED else "Helvetica"
+    f_bold = "AT_Bold" if _FONTS_REGISTERED else "Helvetica-Bold"
+
+    target = out_dir or RECEIPTS_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    pdf_path = target / f"BILL_{order.order_code}.pdf"
+
+    width = 80 * mm
+    height = max(150 * mm, (36 + len(order.items) * 15) * mm)
+    c = canvas.Canvas(str(pdf_path), pagesize=(width, height))
+    y, left, right, center = height - 8 * mm, 5 * mm, width - 5 * mm, width / 2
+
+    logo_path = LOGOS_DIR / "logo_light.png"
+    if logo_path.exists():
+        c.drawImage(str(logo_path), center - 12 * mm, y - 12 * mm, width=24 * mm, height=12 * mm, mask="auto")
+        y -= 15 * mm
+
+    c.setFont(f_bold, 10)
+    c.drawCentredString(center, y, STORE_NAME); y -= 4 * mm
+    c.setFont(f_reg, 7.5)
+    c.drawCentredString(center, y, STORE_ADDRESS); y -= 3.6 * mm
+    c.drawCentredString(center, y, f"ĐT: {STORE_PHONE}"); y -= 4.5 * mm
+    c.line(left, y, right, y); y -= 4.5 * mm
+
+    c.setFont(f_bold, 9.5)
+    c.drawCentredString(center, y, "HÓA ĐƠN BÁN HÀNG"); y -= 4.5 * mm
+    c.setFont(f_reg, 8)
+    c.drawString(left, y, f"Mã HĐ    : {order.order_code}"); y -= 3.8 * mm
+    c.drawString(left, y, f"Thời gian: {order.created_at.strftime('%d/%m/%Y %H:%M')}"); y -= 3.8 * mm
+    c.drawString(left, y, f"Thu ngân : {order.staff_name_snapshot}"); y -= 3.8 * mm
+    c.drawString(left, y, f"Khách    : {order.customer_name} ({order.order_type})"); y -= 4 * mm
+    c.line(left, y, right, y); y -= 4.2 * mm
+
+    for it in order.items:
+        unit_p = int(it.base_price_snapshot) + int(it.size_extra_snapshot) + int(it.topping_total)
+        c.setFont(f_bold, 8)
+        c.drawString(left, y, f"{it.product_name_snapshot} ({it.size_name})"); y -= 3.6 * mm
+        c.setFont(f_reg, 7.5)
+        c.drawString(left + 2 * mm, y, f"Đường {it.sugar_level} · Đá {it.ice_level}"); y -= 3.5 * mm
+        if it.toppings:
+            c.drawString(left + 2 * mm, y, "Topping: " + ", ".join(t.topping_name_snapshot for t in it.toppings)); y -= 3.5 * mm
+        c.drawString(left + 2 * mm, y, f"{it.quantity} x {money(unit_p)}")
+        c.drawRightString(right, y, money(it.line_total)); y -= 4.4 * mm
+
+    c.line(left, y, right, y); y -= 4.5 * mm
+    c.setFont(f_reg, 8)
+    c.drawString(left, y, "Tạm tính:"); c.drawRightString(right, y, money(order.subtotal)); y -= 4 * mm
+    if order.discount > 0:
+        c.drawString(left, y, "Giảm giá:"); c.drawRightString(right, y, f"-{money(order.discount)}"); y -= 4 * mm
+    if order.delivery_fee > 0:
+        c.drawString(left, y, "Phí giao hàng:"); c.drawRightString(right, y, money(order.delivery_fee)); y -= 4 * mm
+    c.setFont(f_bold, 9.5)
+    c.drawString(left, y, "TỔNG THANH TOÁN:"); c.drawRightString(right, y, money(order.total)); y -= 4.6 * mm
+
+    paid = amount_tendered if amount_tendered and amount_tendered >= order.total else order.total
+    c.setFont(f_reg, 8)
+    c.drawString(left, y, f"Thanh toán: {order.payment_method}"); y -= 3.8 * mm
+    c.drawString(left, y, "Khách đưa:"); c.drawRightString(right, y, money(paid)); y -= 3.8 * mm
+    c.drawString(left, y, "Tiền thừa:"); c.drawRightString(right, y, money(max(0, paid - order.total))); y -= 6 * mm
+    c.setFont(f_bold, 8.5)
+    c.drawCentredString(center, y, "A little luxury in every cup.")
+    c.save()
+    return pdf_path
+
+
+def get_dashboard_analytics(SessionFactory: sessionmaker, user: dict, start_date, end_date) -> dict:
+    require_admin(SessionFactory, user)
+    start_dt = datetime.combine(start_date, datetime.min.time())
+    end_dt = datetime.combine(end_date, datetime.max.time())
+    today = now_vn().date()
+    month_start = today.replace(day=1)
+
+    with SessionFactory() as db:
+        all_orders = db.scalars(select(Order).options(selectinload(Order.items))).all()
+
+    paid_range = [o for o in all_orders if o.order_status != "Đã hủy" and start_dt <= o.created_at.replace(tzinfo=None) <= end_dt]
+    cancelled_range = [o for o in all_orders if o.order_status == "Đã hủy" and start_dt <= o.created_at.replace(tzinfo=None) <= end_dt]
+
+    today_rev = sum(o.total for o in all_orders if o.order_status != "Đã hủy" and o.created_at.date() == today)
+    month_rev = sum(o.total for o in all_orders if o.order_status != "Đã hủy" and o.created_at.date() >= month_start)
+    total_rev = sum(o.total for o in paid_range)
+    total_disc = sum(o.discount for o in paid_range)
+    total_cnt = len(paid_range)
+    total_cups = sum(it.quantity for o in paid_range for it in o.items)
+    avg_order = total_rev // total_cnt if total_cnt else 0
+
+    orders_df = pd.DataFrame([
+        {
+            "order_code": o.order_code,
+            "day": o.created_at.strftime("%Y-%m-%d"),
+            "month": o.created_at.strftime("%Y-%m"),
+            "staff": o.staff_name_snapshot,
+            "payment_method": o.payment_method,
+            "total": o.total,
+            "discount": o.discount,
+        }
+        for o in paid_range
+    ])
+
+    items_rows = []
+    with SessionFactory() as db:
+        prod_cat = {p.id: p.category.name for p in db.scalars(select(Product).options(selectinload(Product.category))).all()}
+    for o in paid_range:
+        for it in o.items:
+            items_rows.append({
+                "product_name": it.product_name_snapshot,
+                "category": prod_cat.get(it.product_id, "Khác"),
+                "quantity": it.quantity,
+                "line_total": it.line_total,
+            })
+    items_df = pd.DataFrame(items_rows)
+
+    return {
+        "kpis": {
+            "today_revenue": today_rev,
+            "month_revenue": month_rev,
+            "range_revenue": total_rev,
+            "total_orders": total_cnt,
+            "total_cups": total_cups,
+            "avg_order": avg_order,
+            "total_discount": total_disc,
+            "total_cancelled": len(cancelled_range),
+        },
+        "orders_df": orders_df,
+        "items_df": items_df,
+    }
+
+
+def export_excel_report(bundle: dict) -> bytes:
+    buf = BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame([bundle["kpis"]]).to_excel(writer, sheet_name="TongQuan", index=False)
+        bundle["orders_df"].to_excel(writer, sheet_name="HoaDon", index=False)
+        bundle["items_df"].to_excel(writer, sheet_name="ChiTietMon", index=False)
+    return buf.getvalue()
+
+
+def backup_sqlite_db() -> Path:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    dest = BACKUP_DIR / f"atelier_backup_{now_vn().strftime('%Y%m%d_%H%M%S')}.db"
+    with sqlite3.connect(DEFAULT_SQLITE_PATH) as src, sqlite3.connect(dest) as dst:
+        src.backup(dst)
+    return dest
+
+
+def restore_sqlite_db(raw_bytes: bytes) -> None:
+    if not raw_bytes[:16].startswith(b"SQLite format 3"):
+        raise ValueError("File tải lên không phải cơ sở dữ liệu SQLite hợp lệ.")
+    tmp = BACKUP_DIR / "restore_tmp.db"
+    tmp.write_bytes(raw_bytes)
+    shutil.copy2(tmp, DEFAULT_SQLITE_PATH)
+    tmp.unlink(missing_ok=True)
