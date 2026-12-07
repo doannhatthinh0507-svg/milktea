@@ -162,34 +162,55 @@ def has_any_admin(SessionFactory: sessionmaker) -> bool:
 
 
 DEMO_ADMIN_USER = "admin"
+DEMO_ADMIN_ALT_USER = "admin_demo"
 DEMO_ADMIN_PASS = "Admin@123"
 
 
 def bootstrap_admin_from_env(SessionFactory: sessionmaker) -> bool:
-    if has_any_admin(SessionFactory):
-        return True
-    u = os.environ.get("MILKTEA_ADMIN_USER", "").strip()
-    p = os.environ.get("MILKTEA_ADMIN_PASSWORD", "")
-    n = os.environ.get("MILKTEA_ADMIN_NAME", "Quản trị viên").strip()
-    if not u or not p:
-        try:
-            u = str(st.secrets.get("MILKTEA_ADMIN_USER", "")).strip()
-            p = str(st.secrets.get("MILKTEA_ADMIN_PASSWORD", ""))
-        except Exception:
+    if not has_any_admin(SessionFactory):
+        u = os.environ.get("MILKTEA_ADMIN_USER", "").strip()
+        p = os.environ.get("MILKTEA_ADMIN_PASSWORD", "")
+        n = os.environ.get("MILKTEA_ADMIN_NAME", "Quản trị viên").strip()
+        if not u or not p:
+            try:
+                u = str(st.secrets.get("MILKTEA_ADMIN_USER", "")).strip()
+                p = str(st.secrets.get("MILKTEA_ADMIN_PASSWORD", ""))
+            except Exception:
+                pass
+        if u and len(p) >= 6:
+            create_user(SessionFactory, u, p, n, "", "admin")
+            return True
+        if os.environ.get("MILKTEA_DISABLE_DEMO_BOOTSTRAP") != "1":
+            create_user(SessionFactory, DEMO_ADMIN_USER, DEMO_ADMIN_PASS, "Quản trị viên", "", "admin")
+            return True
+        return False
+    return True
+
+
+def get_demo_admin_credentials(SessionFactory: sessionmaker) -> tuple[str, str] | None:
+    if os.environ.get("MILKTEA_DISABLE_DEMO_BOOTSTRAP") == "1":
+        return None
+    with SessionFactory() as db:
+        u_main = db.scalar(select(User).where(User.username == DEMO_ADMIN_USER))
+        if u_main is None:
             pass
-    if u and len(p) >= 6:
-        create_user(SessionFactory, u, p, n, "", "admin")
-        return True
-    if os.environ.get("MILKTEA_DISABLE_DEMO_BOOTSTRAP") != "1":
-        create_user(SessionFactory, DEMO_ADMIN_USER, DEMO_ADMIN_PASS, "Quản trị viên", "", "admin")
-        return True
-    return False
+        elif u_main.is_active and u_main.role == "admin" and verify_password(DEMO_ADMIN_PASS, u_main.password_hash):
+            return (DEMO_ADMIN_USER, DEMO_ADMIN_PASS)
+        else:
+            u_alt = db.scalar(select(User).where(User.username == DEMO_ADMIN_ALT_USER))
+            if u_alt is not None:
+                if u_alt.is_active and u_alt.role == "admin" and verify_password(DEMO_ADMIN_PASS, u_alt.password_hash):
+                    return (DEMO_ADMIN_ALT_USER, DEMO_ADMIN_PASS)
+                return None
+            create_user(SessionFactory, DEMO_ADMIN_ALT_USER, DEMO_ADMIN_PASS, "Admin Demo", "", "admin")
+            return (DEMO_ADMIN_ALT_USER, DEMO_ADMIN_PASS)
+
+    create_user(SessionFactory, DEMO_ADMIN_USER, DEMO_ADMIN_PASS, "Quản trị viên", "", "admin")
+    return (DEMO_ADMIN_USER, DEMO_ADMIN_PASS)
 
 
 def has_demo_admin_ready(SessionFactory: sessionmaker) -> bool:
-    with SessionFactory() as db:
-        u = db.scalar(select(User).where(User.username == DEMO_ADMIN_USER))
-        return bool(u and u.is_active and u.role == "admin" and verify_password(DEMO_ADMIN_PASS, u.password_hash))
+    return get_demo_admin_credentials(SessionFactory) is not None
 
 
 def create_user(
