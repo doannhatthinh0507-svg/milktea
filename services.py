@@ -18,8 +18,11 @@ try:
 except ImportError:
     _ph = None
 
+import html
 import pandas as pd
 from PIL import Image, UnidentifiedImageError
+from reportlab.graphics import renderSVG
+from reportlab.graphics.barcode import code128, createBarcodeDrawing
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -47,6 +50,7 @@ from models import (
     Product,
     ProductRecipe,
     ProductSize,
+    StoreSetting,
     Topping,
     User,
     now_vn,
@@ -569,7 +573,93 @@ def cancel_order(SessionFactory: sessionmaker, order_id: int, reason: str, user:
         db.commit()
 
 
-def generate_receipt_pdf(order: Order, amount_tendered: int | None = None, out_dir: Path | None = None) -> Path:
+def get_store_settings(SessionFactory: sessionmaker) -> dict[str, str]:
+    defaults = {
+        "store_name": STORE_NAME,
+        "store_address": STORE_ADDRESS,
+        "store_phone": STORE_PHONE,
+        "bank_name": "MB Bank (Ngân hàng Quân Đội)",
+        "bank_bin": "970422",
+        "account_number": "0901234567",
+        "account_holder": "ATELIER TEA MILK TEA & MORE",
+        "bank_qr_image_url": "",
+    }
+    with SessionFactory() as db:
+        rows = db.scalars(select(StoreSetting)).all()
+        for r in rows:
+            defaults[r.key] = r.value
+    return defaults
+
+
+def update_store_settings(SessionFactory: sessionmaker, user: dict, updates: dict[str, str]) -> None:
+    admin = require_admin(SessionFactory, user)
+    with SessionFactory() as db:
+        for k, v in updates.items():
+            row = db.get(StoreSetting, k)
+            if row:
+                row.value = str(v).strip()
+            else:
+                db.add(StoreSetting(key=k, value=str(v).strip()))
+        db.add(AuditLog(user_id=admin["id"], action="UPDATE_SETTINGS", entity_type="settings", entity_id="store", description="Cập nhật thông tin cửa hàng & ngân hàng"))
+        db.commit()
+
+
+def _crc16_ccitt(data: str) -> str:
+    crc = 0xFFFF
+    for b in data.encode("utf-8"):
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return f"{crc:04X}"
+
+
+def _emv_tlv(tag: str, val: str) -> str:
+    return f"{tag}{len(val):02d}{val}"
+
+
+def build_vietqr_payload(bank_bin: str, account_number: str, amount: int, description: str = "ATELIER TEA") -> str:
+    bin_clean = "".join(ch for ch in (bank_bin or "970422") if ch.isdigit()) or "970422"
+    acct_clean = "".join(ch for ch in (account_number or "0901234567") if ch.isalnum()) or "0901234567"
+    desc_clean = "".join(ch for ch in description.upper() if ch.isalnum() or ch == " ")[:25].strip() or "ATELIER TEA"
+
+    bank_info = _emv_tlv("00", bin_clean) + _emv_tlv("01", acct_clean)
+    merchant_acct = _emv_tlv("00", "A000000727") + _emv_tlv("01", bank_info) + _emv_tlv("02", "QRIBFTTA")
+    payload = (
+        _emv_tlv("00", "01")
+        + _emv_tlv("01", "12" if amount > 0 else "11")
+        + _emv_tlv("38", merchant_acct)
+        + _emv_tlv("53", "704")
+    )
+    if amount > 0:
+        payload += _emv_tlv("54", str(int(amount)))
+    payload += _emv_tlv("58", "VN") + _emv_tlv("62", _emv_tlv("08", desc_clean)) + "6304"
+    return payload + _crc16_ccitt(payload)
+
+
+def generate_qr_data_uri(payload: str, size: int = 160) -> str:
+    drawing = createBarcodeDrawing("QR", value=payload or "ATELIER-TEA", width=size, height=size)
+    svg_bytes = renderSVG.drawToString(drawing).encode("utf-8")
+    return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
+
+
+def generate_barcode_data_uri(code_text: str) -> str:
+    drawing = createBarcodeDrawing(
+        "Code128",
+        value=code_text or "AT-0000",
+        barHeight=34,
+        barWidth=1.05,
+        humanReadable=True,
+    )
+    svg_bytes = renderSVG.drawToString(drawing).encode("utf-8")
+    return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
+
+
+def generate_receipt_pdf(
+    order: Order,
+    amount_tendered: int | None = None,
+    store_settings: dict[str, str] | None = None,
+    out_dir: Path | None = None,
+) -> Path:
     global _FONTS_REGISTERED
     if not _FONTS_REGISTERED:
         reg = FONTS_DIR / "DejaVuSans.ttf"
@@ -581,13 +671,22 @@ def generate_receipt_pdf(order: Order, amount_tendered: int | None = None, out_d
 
     f_reg = "AT_Reg" if _FONTS_REGISTERED else "Helvetica"
     f_bold = "AT_Bold" if _FONTS_REGISTERED else "Helvetica-Bold"
+    cfg = store_settings or {
+        "store_name": STORE_NAME,
+        "store_address": STORE_ADDRESS,
+        "store_phone": STORE_PHONE,
+        "bank_name": "MB Bank",
+        "account_number": "0901234567",
+        "account_holder": "ATELIER TEA",
+    }
 
     target = out_dir or RECEIPTS_DIR
     target.mkdir(parents=True, exist_ok=True)
     pdf_path = target / f"BILL_{order.order_code}.pdf"
 
     width = 80 * mm
-    height = max(150 * mm, (36 + len(order.items) * 15) * mm)
+    extra_bank_h = 14 if order.payment_method == "Chuyển khoản" else 0
+    height = max(168 * mm, (54 + extra_bank_h + len(order.items) * 15) * mm)
     c = canvas.Canvas(str(pdf_path), pagesize=(width, height))
     y, left, right, center = height - 8 * mm, 5 * mm, width - 5 * mm, width / 2
 
@@ -597,10 +696,10 @@ def generate_receipt_pdf(order: Order, amount_tendered: int | None = None, out_d
         y -= 15 * mm
 
     c.setFont(f_bold, 10)
-    c.drawCentredString(center, y, STORE_NAME); y -= 4 * mm
+    c.drawCentredString(center, y, cfg.get("store_name", STORE_NAME)); y -= 4 * mm
     c.setFont(f_reg, 7.5)
-    c.drawCentredString(center, y, STORE_ADDRESS); y -= 3.6 * mm
-    c.drawCentredString(center, y, f"ĐT: {STORE_PHONE}"); y -= 4.5 * mm
+    c.drawCentredString(center, y, cfg.get("store_address", STORE_ADDRESS)); y -= 3.6 * mm
+    c.drawCentredString(center, y, f"ĐT: {cfg.get('store_phone', STORE_PHONE)}"); y -= 4.5 * mm
     c.line(left, y, right, y); y -= 4.5 * mm
 
     c.setFont(f_bold, 9.5)
@@ -636,12 +735,110 @@ def generate_receipt_pdf(order: Order, amount_tendered: int | None = None, out_d
     paid = amount_tendered if amount_tendered and amount_tendered >= order.total else order.total
     c.setFont(f_reg, 8)
     c.drawString(left, y, f"Thanh toán: {order.payment_method}"); y -= 3.8 * mm
-    c.drawString(left, y, "Khách đưa:"); c.drawRightString(right, y, money(paid)); y -= 3.8 * mm
-    c.drawString(left, y, "Tiền thừa:"); c.drawRightString(right, y, money(max(0, paid - order.total))); y -= 6 * mm
+    if order.payment_method == "Chuyển khoản":
+        c.drawString(left, y, f"NH: {cfg.get('bank_name', '')}"); y -= 3.5 * mm
+        c.drawString(left, y, f"STK: {cfg.get('account_number', '')}"); y -= 3.5 * mm
+        c.drawString(left, y, f"Chủ TK: {cfg.get('account_holder', '')}"); y -= 4 * mm
+    else:
+        c.drawString(left, y, "Khách đưa:"); c.drawRightString(right, y, money(paid)); y -= 3.8 * mm
+        c.drawString(left, y, "Tiền thừa:"); c.drawRightString(right, y, money(max(0, paid - order.total))); y -= 4.5 * mm
+
+    c.line(left, y, right, y); y -= 12.5 * mm
+
+    # Draw Code128 Barcode on PDF receipt
+    bc = code128.Code128(order.order_code, barHeight=10 * mm, barWidth=0.25 * mm)
+    bc_x = max(left, (width - bc.width) / 2)
+    bc.drawOn(c, bc_x, y)
+    y -= 3.8 * mm
+    c.setFont(f_reg, 7.5)
+    c.drawCentredString(center, y, order.order_code); y -= 5 * mm
+
     c.setFont(f_bold, 8.5)
     c.drawCentredString(center, y, "A little luxury in every cup.")
     c.save()
     return pdf_path
+
+
+def build_printable_receipt_html(
+    order: Order,
+    store_settings: dict[str, str],
+    amount_tendered: int | None = None,
+) -> str:
+    paid = amount_tendered if amount_tendered and amount_tendered >= order.total else order.total
+    change = max(0, paid - order.total)
+    barcode_uri = generate_barcode_data_uri(order.order_code)
+    logo_path = LOGOS_DIR / "logo_light.png"
+    logo_html = f"<img src='{_file_to_data_uri(str(logo_path))}' style='height:42px;margin-bottom:4px'/>" if logo_path.exists() else ""
+
+    rows_html = ""
+    for it in order.items:
+        unit_p = int(it.base_price_snapshot) + int(it.size_extra_snapshot) + int(it.topping_total)
+        tops = ", ".join(t.topping_name_snapshot for t in it.toppings)
+        top_line = f"<div style='font-size:11px;color:#555'>Topping: {html.escape(tops)}</div>" if tops else ""
+        rows_html += (
+            f"<div style='margin:6px 0;border-bottom:1px dashed #DDD;padding-bottom:4px'>"
+            f"<div style='font-weight:700;font-size:12px'>{html.escape(it.product_name_snapshot)} ({html.escape(it.size_name)})</div>"
+            f"<div style='font-size:11px;color:#555'>Đường {html.escape(it.sugar_level)} · Đá {html.escape(it.ice_level)}</div>"
+            f"{top_line}"
+            f"<div style='display:flex;justify-content:space-between;font-size:12px;margin-top:2px'>"
+            f"<span>{it.quantity} × {money(unit_p)}</span><strong>{money(it.line_total)}</strong></div></div>"
+        )
+
+    bank_html = ""
+    if order.payment_method == "Chuyển khoản":
+        qr_payload = build_vietqr_payload(store_settings.get("bank_bin", "970422"), store_settings.get("account_number", ""), order.total, order.order_code)
+        qr_uri = generate_qr_data_uri(qr_payload, 110)
+        bank_html = (
+            f"<div style='text-align:center;margin:8px 0;padding:6px;background:#FAF9F6;border:1px solid #E7E1D7;border-radius:8px'>"
+            f"<img src='{qr_uri}' style='width:96px;height:96px'/><div style='font-size:11px'>"
+            f"{html.escape(store_settings.get('bank_name', ''))}<br>"
+            f"STK: <strong>{html.escape(store_settings.get('account_number', ''))}</strong><br>"
+            f"{html.escape(store_settings.get('account_holder', ''))}</div></div>"
+        )
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head><meta charset="utf-8">
+    <style>
+      * {{ box-sizing: border-box; }}
+      body {{ font-family: Arial, sans-serif; margin: 0; padding: 2px; background: #FAF9F6; color: #142B46; }}
+      .ticket {{ width: 100%; max-width: 280px; margin: 0 auto; background: #FFF; padding: 10px; border: 1px solid #E7E1D7; border-radius: 10px; overflow-wrap: break-word; }}
+      .row {{ display: flex; justify-content: space-between; gap: 6px; font-size: 11.5px; margin: 3px 0; }}
+      .print-btn {{ width: 100%; margin-top: 10px; padding: 9px; background: #142B46; color: #FFF; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 13px; }}
+      .print-btn:hover {{ background: #203B57; }}
+      @media print {{ body {{ background: #FFF; padding: 0; }} .ticket {{ border: none; max-width: 100%; width: 100%; }} .no-print {{ display: none !important; }} }}
+    </style></head>
+    <body>
+      <div class="ticket">
+        <div style="text-align:center;border-bottom:1px dashed #BBB;padding-bottom:8px;margin-bottom:8px">
+          {logo_html}
+          <div style="font-weight:700;font-size:13px">{html.escape(store_settings.get('store_name', STORE_NAME))}</div>
+          <div style="font-size:10.5px;color:#555">{html.escape(store_settings.get('store_address', STORE_ADDRESS))}</div>
+          <div style="font-size:10.5px;color:#555">ĐT: {html.escape(store_settings.get('store_phone', STORE_PHONE))}</div>
+        </div>
+        <div style="text-align:center;font-weight:700;font-size:12.5px;margin-bottom:6px">HÓA ĐƠN BÁN HÀNG</div>
+        <div class="row"><span>Mã HĐ:</span><strong>{html.escape(order.order_code)}</strong></div>
+        <div class="row"><span>Ngày giờ:</span><span>{order.created_at.strftime('%d/%m/%Y %H:%M')}</span></div>
+        <div class="row"><span>Thu ngân:</span><span>{html.escape(order.staff_name_snapshot)}</span></div>
+        <div class="row"><span>Khách hàng:</span><span>{html.escape(order.customer_name)} ({html.escape(order.order_type)})</span></div>
+        <hr style="border:none;border-top:1px dashed #BBB;margin:8px 0"/>
+        {rows_html}
+        <div class="row"><span>Tạm tính:</span><span>{money(order.subtotal)}</span></div>
+        {f"<div class='row'><span>Giảm giá:</span><span>-{money(order.discount)}</span></div>" if order.discount > 0 else ""}
+        {f"<div class='row'><span>Phí giao hàng:</span><span>{money(order.delivery_fee)}</span></div>" if order.delivery_fee > 0 else ""}
+        <div class="row" style="font-size:14px;font-weight:700;margin:6px 0;color:#142B46"><span>TỔNG CỘNG:</span><span>{money(order.total)}</span></div>
+        <div class="row"><span>Thanh toán:</span><span>{html.escape(order.payment_method)}</span></div>
+        {f"<div class='row'><span>Khách đưa:</span><span>{money(paid)}</span></div><div class='row'><span>Tiền thừa:</span><span>{money(change)}</span></div>" if order.payment_method == "Tiền mặt" else ""}
+        {bank_html}
+        <div style="text-align:center;margin-top:10px;border-top:1px dashed #BBB;padding-top:8px">
+          <img src="{barcode_uri}" style="width:100%;max-width:210px;height:auto;display:block;margin:0 auto"/>
+          <div style="font-size:11px;font-weight:600;margin-top:4px;color:#B38A50">A little luxury in every cup.</div>
+        </div>
+        <button class="print-btn no-print" onclick="window.print()">In hóa đơn ngay</button>
+      </div>
+    </body></html>
+    """
 
 
 def get_dashboard_analytics(SessionFactory: sessionmaker, user: dict, start_date, end_date) -> dict:
