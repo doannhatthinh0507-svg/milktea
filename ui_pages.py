@@ -227,10 +227,13 @@ def inject_brand_css() -> None:
             object-fit: cover;
             object-position: center center;
             display: block;
+            image-rendering: -webkit-optimize-contrast;
+            backface-visibility: hidden;
+            transform: translateZ(0);
             transition: transform 0.22s ease;
         }
         .prod-img-wrap:hover img {
-            transform: scale(1.04);
+            transform: scale(1.04) translateZ(0);
         }
         .prod-badge-overlay {
             position: absolute;
