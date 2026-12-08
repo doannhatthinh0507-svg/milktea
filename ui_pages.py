@@ -80,7 +80,8 @@ def inject_brand_css() -> None:
         }
         .block-container {
             padding: 1.15rem 1.35rem 1.2rem 3.5rem !important;
-            max-width: 100% !important;
+            max-width: 1460px !important;
+            margin: 0 auto !important;
         }
         h1, h2, h3, .brand-serif {
             font-family: 'Playfair Display', Georgia, serif !important;
