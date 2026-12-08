@@ -20,7 +20,7 @@ except ImportError:
 
 import html
 import pandas as pd
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageFilter, UnidentifiedImageError
 from reportlab.graphics import renderSVG
 from reportlab.graphics.barcode import code128, createBarcodeDrawing
 from reportlab.lib.units import mm
@@ -345,17 +345,19 @@ def log_audit(SessionFactory: sessionmaker, user_id: int | None, action: str, en
 def save_uploaded_image(filename: str, raw_bytes: bytes) -> str:
     if not filename or "." not in filename or filename.rsplit(".", 1)[-1].lower() not in {"png", "jpg", "jpeg", "webp"}:
         raise ValueError("Chỉ chấp nhận ảnh PNG, JPG, JPEG hoặc WEBP.")
-    if len(raw_bytes) > 2 * 1024 * 1024:
-        raise ValueError("Dung lượng ảnh tối đa 2 MB.")
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        raise ValueError("Dung lượng ảnh tối đa 5 MB.")
     try:
         with Image.open(BytesIO(raw_bytes)) as img:
             rgb = img.convert("RGB")
             w, h = rgb.size
             s = min(w, h)
-            cropped = rgb.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize((600, 600), Image.Resampling.LANCZOS)
+            target = min(900, max(600, s))
+            cropped = rgb.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize((target, target), Image.Resampling.LANCZOS)
+            cropped = cropped.filter(ImageFilter.UnsharpMask(radius=0.8, percent=95, threshold=2))
             PRODUCTS_DIR.mkdir(parents=True, exist_ok=True)
-            out_name = f"prod_{secrets.token_hex(6)}.png"
-            cropped.save(PRODUCTS_DIR / out_name, format="PNG", optimize=True)
+            out_name = f"prod_{secrets.token_hex(6)}.webp"
+            cropped.save(PRODUCTS_DIR / out_name, format="WEBP", quality=92, method=6)
             return f"assets/products/{out_name}"
     except (UnidentifiedImageError, OSError) as exc:
         raise ValueError("Tệp tải lên không phải hình ảnh hợp lệ.") from exc
@@ -399,6 +401,9 @@ def _ensure_fallback_image(filename: str, label: str = "Atelier Tea") -> str:
 def resolve_image(rel_path: str | None, label: str = "Atelier Tea") -> str:
     if rel_path:
         p = BASE_DIR / rel_path
+        webp_cand = p.with_suffix(".webp")
+        if webp_cand.exists() and webp_cand.is_file():
+            return str(webp_cand)
         if p.exists() and p.is_file():
             return str(p)
     fallback = ASSETS_DIR / "default_product.png"
@@ -408,12 +413,20 @@ def resolve_image(rel_path: str | None, label: str = "Atelier Tea") -> str:
 
 
 @lru_cache(maxsize=64)
-def _file_to_data_uri(abs_path: str) -> str:
+def _file_to_data_uri_cached(abs_path: str, _mtime: int) -> str:
     ext = Path(abs_path).suffix.lower().lstrip(".") or "png"
     if ext == "jpg":
         ext = "jpeg"
     b64 = base64.b64encode(Path(abs_path).read_bytes()).decode("ascii")
     return f"data:image/{ext};base64,{b64}"
+
+
+def _file_to_data_uri(abs_path: str) -> str:
+    try:
+        mtime = int(Path(abs_path).stat().st_mtime)
+    except OSError:
+        mtime = 0
+    return _file_to_data_uri_cached(abs_path, mtime)
 
 
 def image_data_uri(rel_path: str | None, label: str = "Atelier Tea") -> str:
