@@ -406,9 +406,10 @@ def resolve_image(rel_path: str | None, label: str = "Atelier Tea") -> str:
             return str(webp_cand)
         if p.exists() and p.is_file():
             return str(p)
-    fallback = ASSETS_DIR / "default_product.png"
-    if fallback.exists() and fallback.is_file() and not rel_path:
-        return str(fallback)
+    if not rel_path:
+        for fallback in (ASSETS_DIR / "default_product.webp", ASSETS_DIR / "default_product.png"):
+            if fallback.exists() and fallback.is_file():
+                return str(fallback)
     return _ensure_fallback_image(rel_path or "default", label)
 
 
@@ -434,7 +435,11 @@ def image_data_uri(rel_path: str | None, label: str = "Atelier Tea") -> str:
 
 
 def hero_banner_uri() -> str:
-    for candidate in (ASSETS_DIR / "banner_brown_sugar.png", ASSETS_DIR / "banner_signature.png"):
+    for candidate in (
+        ASSETS_DIR / "banner_brown_sugar.webp",
+        ASSETS_DIR / "banner_brown_sugar.png",
+        ASSETS_DIR / "banner_signature.png",
+    ):
         if candidate.exists() and candidate.is_file():
             return _file_to_data_uri(str(candidate))
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -452,9 +457,9 @@ def hero_banner_uri() -> str:
 
 
 def login_hero_uri() -> str:
-    cand = ASSETS_DIR / "login_hero.png"
-    if cand.exists() and cand.is_file():
-        return _file_to_data_uri(str(cand))
+    for cand in (ASSETS_DIR / "login_hero.webp", ASSETS_DIR / "login_hero.png"):
+        if cand.exists() and cand.is_file():
+            return _file_to_data_uri(str(cand))
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     out = ASSETS_DIR / "fallback_login_hero.png"
     if not out.exists():
