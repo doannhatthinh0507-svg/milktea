@@ -1,4 +1,5 @@
 """Atelier Tea POS — Main Entrypoint (with Gemini AI Assistant)."""
+import hashlib
 import html
 import inspect
 import os
@@ -44,49 +45,120 @@ _API_KEY_ENV_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "VERTEX_AI_KEY")
 _FULL = {"width": "stretch"} if "width" in inspect.signature(st.button).parameters else {"use_container_width": True}
 
 
+def _clean_api_key(raw: str) -> str:
+    return str(raw or "").strip().strip('"').strip("'").strip()
+
+
+def _key_fingerprint(api_key: str) -> str:
+    return hashlib.sha256(_clean_api_key(api_key).encode("utf-8")).hexdigest()[:16]
+
+
+def _get_cached_gateway(api_key: str) -> bool | None:
+    try:
+        cache = st.session_state.get("gemini_gateway_cache") or {}
+        val = cache.get(_key_fingerprint(api_key))
+        return val if isinstance(val, bool) else None
+    except Exception:
+        return None
+
+
+def _set_cached_gateway(api_key: str, use_vertexai: bool) -> None:
+    try:
+        cache = dict(st.session_state.get("gemini_gateway_cache") or {})
+        cache[_key_fingerprint(api_key)] = bool(use_vertexai)
+        st.session_state["gemini_gateway_cache"] = cache
+    except Exception:
+        pass
+
+
 def _get_gemini_api_key() -> tuple[str, str]:
     """Resolve Gemini API key securely from session override, env vars, or Streamlit secrets."""
-    session_key = str(st.session_state.get("gemini_api_key_override", "")).strip()
+    session_key = _clean_api_key(st.session_state.get("gemini_api_key_override", ""))
     if session_key:
         return session_key, "Phiên hiện tại"
 
     for env_name in _API_KEY_ENV_NAMES:
-        val = os.environ.get(env_name, "").strip()
+        val = _clean_api_key(os.environ.get(env_name, ""))
         if val:
             return val, f"Biến môi trường ({env_name})"
 
     for secret_name in _API_KEY_ENV_NAMES:
         try:
-            val = str(st.secrets.get(secret_name, "")).strip()
+            val = _clean_api_key(st.secrets.get(secret_name, ""))
         except Exception:
             val = ""
         if val:
             return val, f"Streamlit Secrets ({secret_name})"
 
+    # Support nested TOML sections like [gemini] api_key = "..."
+    for section_name in ("gemini", "google", "vertex"):
+        try:
+            sec = st.secrets.get(section_name)
+            if sec:
+                for field in ("api_key", "API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "VERTEX_AI_KEY"):
+                    val = _clean_api_key(sec.get(field, ""))
+                    if val:
+                        return val, f"Streamlit Secrets ({section_name}.{field})"
+        except Exception:
+            pass
+
     return "", "Chưa cấu hình"
 
 
 def _detect_api_mode(api_key: str) -> str:
-    key = (api_key or "").strip()
+    key = _clean_api_key(api_key)
     if not key:
         return "Chưa cấu hình"
-    if key.startswith("AQ."):
+    cached = _get_cached_gateway(key)
+    if cached is True:
         return "Vertex AI Express Mode"
-    return "Gemini Developer API"
+    if cached is False:
+        return "Gemini API (AI Studio)"
+    if key.startswith("AQ."):
+        return "Tự động (AI Studio / Vertex AI)"
+    return "Gemini API (AI Studio)"
 
 
-def _build_gemini_client(api_key: str):
-    """Create a google-genai Client supporting both Vertex AI Express (AQ.*) and AI Studio keys."""
+def _candidate_gateways(api_key: str, key_source: str = "") -> list[bool]:
+    """Return ordered list of vertexai flags to try for this key."""
+    clean_key = _clean_api_key(api_key)
+    cached = _get_cached_gateway(clean_key)
+    if cached is not None:
+        return [cached, not cached] if clean_key.startswith("AQ.") else [cached]
+    if clean_key.startswith("AQ."):
+        # Both Google AI Studio (new Auth Keys since 2026) and Vertex AI Express keys start with AQ.
+        if "VERTEX_AI_KEY" in key_source or "vertex." in key_source:
+            return [True, False]
+        return [False, True]
+    return [False]
+
+
+def _build_gemini_client(api_key: str, vertexai: bool = False):
+    """Create a google-genai Client for either Gemini Developer API (vertexai=False) or Vertex AI Express (vertexai=True)."""
     if genai is None:
         raise RuntimeError(
             "Chưa cài đặt thư viện `google-genai`. Vui lòng cài đặt lại từ `requirements.txt`."
         )
-    clean_key = (api_key or "").strip()
+    clean_key = _clean_api_key(api_key)
     if not clean_key:
         raise ValueError("Chưa cấu hình Gemini API Key.")
-    if clean_key.startswith("AQ."):
-        return genai.Client(vertexai=True, api_key=clean_key)
-    return genai.Client(vertexai=False, api_key=clean_key)
+    return genai.Client(vertexai=bool(vertexai), api_key=clean_key)
+
+
+def _should_retry_alternate_gateway(exc: Exception) -> bool:
+    upper = str(exc).upper()
+    return any(
+        tok in upper
+        for tok in (
+            "401",
+            "403",
+            "PERMISSION_DENIED",
+            "API_KEY_SERVICE_BLOCKED",
+            "UNAUTHENTICATED",
+            "ACCESS_TOKEN_TYPE_UNSUPPORTED",
+            "CREDENTIALS_MISSING",
+        )
+    )
 
 
 def _build_store_context(SessionFactory, user: dict) -> str:
@@ -209,9 +281,9 @@ def _ask_gemini(
     system_prompt: str,
     history: list[dict],
     user_message: str,
+    key_source: str = "",
 ) -> str:
-    """Send conversation history and user message to Gemini and return the response text."""
-    client = _build_gemini_client(api_key)
+    """Send conversation history and user message to Gemini, auto-routing AI Studio vs Vertex AI Express."""
     contents = []
     for msg in history[-12:]:
         if msg.get("is_welcome"):
@@ -237,37 +309,60 @@ def _ask_gemini(
         )
     )
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=contents,
-        config=genai_types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.4,
-            max_output_tokens=1024,
-        ),
-    )
-    reply = (getattr(response, "text", None) or "").strip()
-    if not reply:
-        raise RuntimeError("Gemini không trả về nội dung phản hồi. Vui lòng thử lại.")
-    return reply
+    gateways = _candidate_gateways(api_key, key_source)
+    last_exc: Exception | None = None
+    for idx, use_vertexai in enumerate(gateways):
+        try:
+            client = _build_gemini_client(api_key, vertexai=use_vertexai)
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.4,
+                    max_output_tokens=1024,
+                ),
+            )
+            reply = (getattr(response, "text", None) or "").strip()
+            if not reply:
+                raise RuntimeError("Gemini không trả về nội dung phản hồi. Vui lòng thử lại.")
+            _set_cached_gateway(api_key, use_vertexai)
+            return reply
+        except Exception as exc:
+            last_exc = exc
+            if idx + 1 < len(gateways) and _should_retry_alternate_gateway(exc):
+                continue
+            raise
+
+    assert last_exc is not None
+    raise last_exc
 
 
-def _format_gemini_error(exc: Exception) -> str:
+def _format_gemini_error(exc: Exception, api_key: str = "") -> str:
     msg = str(exc)
+    clean_key = _clean_api_key(api_key)
+    if clean_key and clean_key in msg:
+        msg = msg.replace(clean_key, "***")
+    short_detail = " ".join(msg.split())[:240]
     upper = msg.upper()
     if any(tok in upper for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED", "ACCESS_TOKEN_TYPE_UNSUPPORTED")):
         return (
-            "Không thể xác thực Gemini API Key (401/403). Vui lòng kiểm tra lại key đã nhập, "
-            "quyền truy cập model `gemini-3.5-flash-lite`, hoặc tạo key mới."
+            "Không thể xác thực Gemini API Key (401/403). Vui lòng kiểm tra lại key đã lưu trong Secrets "
+            "(đúng đầy đủ ký tự, không bị thu hồi hoặc khóa API), quyền truy cập model "
+            f"`{GEMINI_MODEL}`, hoặc tạo key mới.\n\n*Chi tiết lỗi:* `{short_detail}`"
         )
     if any(tok in upper for tok in ("429", "RESOURCE_EXHAUSTED", "QUOTA", "RATE")):
-        return "API Key hiện đã đạt giới hạn lượt gọi (429/Quota). Vui lòng đợi một lát rồi thử lại."
+        return (
+            "API Key hiện đã đạt giới hạn lượt gọi (429/Quota). Vui lòng đợi một lát rồi thử lại.\n\n"
+            f"*Chi tiết lỗi:* `{short_detail}`"
+        )
     if any(tok in upper for tok in ("404", "NOT_FOUND")):
         return (
             f"Không tìm thấy model `{GEMINI_MODEL}` với API Key hiện tại. "
-            "Vui lòng kiểm tra dự án Google Cloud / AI Studio đã bật model này chưa."
+            "Vui lòng kiểm tra dự án Google Cloud / AI Studio đã bật model này chưa.\n\n"
+            f"*Chi tiết lỗi:* `{short_detail}`"
         )
-    return f"Lỗi khi gọi Gemini AI: {msg[:240]}"
+    return f"Lỗi khi gọi Gemini AI: `{short_detail}`"
 
 
 def render_chatbot_page(SessionFactory, user: dict) -> None:
@@ -323,13 +418,13 @@ def render_chatbot_page(SessionFactory, user: dict) -> None:
     if genai is None:
         st.error(
             "Thư viện `google-genai` chưa được cài đặt. "
-            "Vui lòng cập nhật `requirements.txt` với `google-genai>=1.0.0` và khởi động lại ứng dụng."
+            "Vui lòng cập nhật `requirements.txt` với `google-genai>=1.51.0` và khởi động lại ứng dụng."
         )
 
     # Secure API Key configuration panel (never hardcoded in source code)
     with st.expander("Cấu hình Gemini API Key", expanded=not bool(api_key), icon=":material/key:"):
         st.caption(
-            "Hỗ trợ cả **Vertex AI Express API Key** (bắt đầu bằng `AQ.`) và **Google AI Studio Key** (`AIza...`). "
+            "Tự động hỗ trợ cả **Google AI Studio Key** (`AQ.` / `AIza...`) và **Vertex AI Express Key** (`AQ.`). "
             "Khi triển khai trên Streamlit Cloud, khuyến nghị lưu `GEMINI_API_KEY = \"...\"` trong **Settings → Secrets** "
             "thay vì viết trực tiếp vào mã nguồn."
         )
@@ -348,7 +443,7 @@ def render_chatbot_page(SessionFactory, user: dict) -> None:
             f_col2.caption("API Key nhập tại đây chỉ tồn tại trong bộ nhớ phiên làm việc và tự xóa khi đăng xuất.")
 
         if save_clicked:
-            cleaned = entered_key.strip()
+            cleaned = _clean_api_key(entered_key)
             if not cleaned:
                 st.warning("Vui lòng nhập API Key hợp lệ trước khi lưu.")
             else:
@@ -420,9 +515,9 @@ def render_chatbot_page(SessionFactory, user: dict) -> None:
             with st.spinner(f"Đang hỏi {GEMINI_MODEL}..."):
                 try:
                     system_prompt = _build_store_context(SessionFactory, user)
-                    reply = _ask_gemini(api_key, system_prompt, messages, user_prompt)
+                    reply = _ask_gemini(api_key, system_prompt, messages, user_prompt, key_source=key_source)
                 except Exception as exc:
-                    st.error(_format_gemini_error(exc))
+                    st.error(_format_gemini_error(exc, api_key=api_key))
                     return
             st.markdown(reply)
 
