@@ -2,6 +2,8 @@
 from datetime import datetime
 import os
 from pathlib import Path
+import re
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
@@ -38,35 +40,140 @@ def now_vn() -> datetime:
     return datetime.now(ZoneInfo(TIMEZONE))
 
 
-def get_database_url() -> str:
-    url = os.environ.get("DATABASE_URL", "").strip()
+def _normalize_database_url(raw_url: str) -> str:
+    url = str(raw_url or "").strip().strip('"').strip("'").strip()
     if not url:
+        return ""
+    # Strip accidental "psql '...'" prefix copied from Supabase PSQL tab
+    if url.lower().startswith("psql "):
+        url = url[5:].strip().strip('"').strip("'").strip()
+
+    low = url.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        raise ValueError(
+            "DATABASE_URL đang là đường dẫn web (https://...), không phải chuỗi kết nối PostgreSQL. "
+            "Hãy vào Supabase → Connect → Connection String → Type: URI → Method: Session pooler "
+            "(hoặc Transaction pooler) để lấy chuỗi bắt đầu bằng postgresql://."
+        )
+
+    if low.startswith("postgres://"):
+        url = "postgresql+psycopg2://" + url[len("postgres://"):]
+    elif low.startswith("postgresql://") and "+psycopg2" not in low.split("://", 1)[0]:
+        url = "postgresql+psycopg2://" + url[len("postgresql://"):]
+
+    if "://" in url and not url.lower().startswith("sqlite"):
+        scheme, rest = url.split("://", 1)
+        if "@" in rest:
+            userinfo, hostpath = rest.rsplit("@", 1)
+            if ":" in userinfo:
+                user_part, pw_part = userinfo.split(":", 1)
+                if pw_part.strip().upper() == "[YOUR-PASSWORD]":
+                    raise ValueError(
+                        "Bạn chưa thay [YOUR-PASSWORD] trong DATABASE_URL bằng mật khẩu database thật của Supabase."
+                    )
+                if any(ch in pw_part for ch in ("@", "#", "?", "/", " ", ":", "[", "]")):
+                    pw_part = quote(unquote(pw_part), safe="")
+                url = f"{scheme}://{user_part}:{pw_part}@{hostpath}"
+    return url
+
+
+def get_database_url() -> str:
+    raw = os.environ.get("DATABASE_URL", "").strip()
+    if not raw:
         try:
-            url = str(st.secrets.get("DATABASE_URL", "")).strip()
+            raw = str(st.secrets.get("DATABASE_URL", "")).strip()
         except Exception:
-            url = ""
-    if url:
-        if url.startswith("postgres://"):
-            url = url.replace("postgres://", "postgresql+psycopg2://", 1)
-        elif url.startswith("postgresql://") and "+psycopg2" not in url:
-            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
-        return url
+            raw = ""
+    if not raw:
+        for sec_name in ("database", "supabase", "postgres"):
+            try:
+                sec = st.secrets.get(sec_name)
+                if sec:
+                    for field in ("DATABASE_URL", "database_url", "db_url", "url"):
+                        cand = str(sec.get(field, "")).strip()
+                        if cand.lower().startswith(("postgres://", "postgresql://")):
+                            raw = cand
+                            break
+            except Exception:
+                pass
+            if raw:
+                break
+
+    if raw:
+        return _normalize_database_url(raw)
     sqlite_path = os.environ.get("ATELIER_SQLITE_PATH", str(DEFAULT_SQLITE_PATH))
     return f"sqlite:///{sqlite_path}"
 
 
+def format_db_connection_error(exc: Exception) -> str:
+    """Return a safe Vietnamese error diagnosis without leaking DB credentials."""
+    raw = str(getattr(exc, "orig", exc) or exc)
+    sanitized = re.sub(r"://([^:/@\s]+):([^@\s]+)@", r"://\1:***@", raw)
+    short = " ".join(sanitized.split())[:260]
+    low = sanitized.lower()
+
+    hints: list[str] = []
+    if isinstance(exc, ValueError):
+        return str(exc)
+    if any(k in low for k in ("network is unreachable", "cannot assign requested address", "name or service not known", "could not translate host")):
+        hints.append(
+            "**Nguyên nhân phổ biến:** Bạn đang dùng **Direct connection** (`db.<project>.supabase.co`, IPv6) trong khi Streamlit Cloud chỉ hỗ trợ IPv4. "
+            "Hãy vào **Supabase → Connect → Connection String**, đổi sang **Method: `Transaction pooler` (cổng `6543`)** hoặc **`Session pooler` (cổng `5432`)** "
+            "(host có dạng `aws-0-<region>.pooler.supabase.com`)."
+        )
+    elif "tenant or user not found" in low:
+        hints.append(
+            "**Nguyên nhân phổ biến:** Sai username Pooler (phải có dạng `postgres.<PROJECT_REF>`, không chỉ `postgres`), sai region host (`aws-0-...`), "
+            "hoặc dự án Supabase của bạn đang ở trạng thái **Paused** (vào Supabase Dashboard bấm **Restore project**)."
+        )
+    elif "password authentication failed" in low:
+        hints.append(
+            "**Nguyên nhân phổ biến:** Sai mật khẩu Database trong `DATABASE_URL` hoặc còn dư cặp ngoặc vuông `[...]` quanh mật khẩu. "
+            "Bạn có thể đặt lại mật khẩu tại **Supabase → Project Settings → Database → Reset database password**."
+        )
+    elif "maxclients" in low or "too many clients" in low:
+        hints.append(
+            "**Nguyên nhân phổ biến:** Vượt số kết nối tối đa của Session Pooler. Hãy đổi sang **Transaction pooler (cổng `6543`)** rồi bấm **Reboot app**."
+        )
+    elif "ssl" in low:
+        hints.append("**Nguyên nhân phổ biến:** Thiếu kết nối bảo mật SSL — thêm `?sslmode=require` vào cuối `DATABASE_URL`.")
+    elif "timeout" in low or "timed out" in low:
+        hints.append("**Nguyên nhân phổ biến:** Hết thời gian chờ kết nối tới Supabase. Hãy kiểm tra dự án Supabase có đang hoạt động (Active) và đúng host/cổng Pooler chưa.")
+    else:
+        hints.append(
+            "Hãy kiểm tra lại `DATABASE_URL` trong **Streamlit Cloud → Settings → Secrets** "
+            "(dùng **Session pooler** hoặc **Transaction pooler**, đúng mật khẩu không có dấu `[ ]`, kèm `?sslmode=require`)."
+        )
+
+    return f"Không thể kết nối cơ sở dữ liệu Supabase.\n\n{hints[0]}\n\n*Chi tiết kỹ thuật:* `{short}`"
+
+
 def build_engine(db_url: str | None = None):
-    url = db_url or get_database_url()
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    engine = create_engine(url, echo=False, pool_pre_ping=True, connect_args=connect_args)
+    url = _normalize_database_url(db_url) if db_url else get_database_url()
     if url.startswith("sqlite"):
+        engine = create_engine(url, echo=False, pool_pre_ping=True, connect_args={"check_same_thread": False})
+
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragma(dbapi_conn, _conn_record):
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute("PRAGMA journal_mode=WAL")
             cur.close()
-    return engine
+        return engine
+
+    connect_args: dict[str, object] = {"connect_timeout": 10}
+    low_url = url.lower()
+    if ("supabase.co" in low_url or "supabase.com" in low_url) and "sslmode=" not in low_url:
+        connect_args["sslmode"] = "require"
+    return create_engine(
+        url,
+        echo=False,
+        pool_pre_ping=True,
+        pool_size=3,
+        max_overflow=2,
+        pool_recycle=300,
+        connect_args=connect_args,
+    )
 
 
 class Base(DeclarativeBase):
@@ -249,6 +356,16 @@ class UserSession(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=now_vn)
 
 
+@st.cache_resource(show_spinner=False)
+def _get_cached_session_factory(db_url: str) -> sessionmaker:
+    eng = build_engine(db_url)
+    Base.metadata.create_all(eng)
+    sf = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
+    seed_initial_data(sf)
+    sf._atelier_seeded = True
+    return sf
+
+
 def init_db(engine=None) -> sessionmaker:
     try:
         from assets_bundle import ensure_extracted_assets
@@ -257,9 +374,10 @@ def init_db(engine=None) -> sessionmaker:
         pass
     RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    eng = engine or build_engine()
-    Base.metadata.create_all(eng)
-    return sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
+    if engine is not None:
+        Base.metadata.create_all(engine)
+        return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    return _get_cached_session_factory(get_database_url())
 
 
 def seed_initial_data(SessionFactory: sessionmaker) -> None:
