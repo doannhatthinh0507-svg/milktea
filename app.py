@@ -28,6 +28,7 @@ try:
 except Exception:
     pass
 
+import models as db_models
 from models import (
     LOGOS_DIR,
     Inventory,
